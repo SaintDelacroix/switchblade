@@ -453,9 +453,55 @@ static void test_wl_data_device_offer_poll(const char *root) {
     CHECK(switchblade_mac_clipboard_sync(1) == 1u);
     mock_offer_set(&m, 56, true, false, "text/plain;charset=utf-8\n");
     CHECK(switchblade_mac_clipboard_poll(1, buf, sizeof(buf)) == 0u);
+    // #1276: explicit Ctrl+V text and image reads work without wl-paste/xclip, repeatedly,
+    // without consuming the history poll gate, and still fail closed on concealed/overflow/empty.
+    m.text_data = (const uint8_t *)"zebra quartz"; m.text_len = 12;
+    mock_offer_set(&m, 57, true, false, "text/plain;charset=utf-8\n");
+    n = switchblade_mac_read_clipboard_for_paste(1, buf, sizeof(buf));
+    CHECK(n == 12u && memcmp(buf, "zebra quartz", 12u) == 0 && buf[12] == '\0');
+    // Reading before poll does not mark the generation done for Clipboard History.
+    n = switchblade_mac_clipboard_poll(1, buf, sizeof(buf));
+    CHECK(n == 12u && memcmp(buf, "zebra quartz", 12u) == 0);
+    // Repeated explicit reads still return the text after Clipboard History polled it.
+    memset(buf, 0, sizeof(buf));
+    CHECK(switchblade_mac_read_clipboard(1, buf, sizeof(buf)) == 12u && memcmp(buf, "zebra quartz", 12u) == 0);
+    CHECK(switchblade_mac_read_clipboard_for_paste(1, buf, sizeof(buf)) == 12u);
+    // Oversize explicit paste returns a UTF-8-floored prefix while poll still drops it.
+    uint8_t tiny[6] = { 0 };
+    m.text_data = (const uint8_t *)"ab\xC3\xA9\xC3\xA9z"; m.text_len = 7;
+    mock_offer_set(&m, 58, true, false, "text/plain;charset=utf-8\n");
+    CHECK(switchblade_mac_read_clipboard_for_paste(1, tiny, sizeof(tiny)) == 4u);
+    CHECK(memcmp(tiny, "ab\xC3\xA9", 4u) == 0 && tiny[4] == '\0');
+    CHECK(switchblade_mac_clipboard_poll(1, tiny, sizeof(tiny)) == 0u);
+    // Concealed, MIME-overflow, cleared, and unfocused (gen=0) offers return 0.
+    mock_offer_set(&m, 59, true, false, "text/plain;charset=utf-8\nx-kde-passwordManagerHint\n");
+    CHECK(switchblade_mac_read_clipboard_for_paste(1, buf, sizeof(buf)) == 0u);
+    mock_offer_set(&m, 60, true, true, "text/plain;charset=utf-8\n");
+    CHECK(switchblade_mac_read_clipboard_for_paste(1, buf, sizeof(buf)) == 0u);
+    mock_offer_set(&m, 61, false, false, "");
+    CHECK(switchblade_mac_read_clipboard_for_paste(1, buf, sizeof(buf)) == 0u);
+    mock_offer_set(&m, 0, false, false, "");
+    CHECK(switchblade_mac_read_clipboard_for_paste(1, buf, sizeof(buf)) == 0u);
+    // Explicit image paste via the native offer (normal, concealed, oversize).
+    g_test_headless = false;
+    m.png_data = png1; m.png_len = sizeof(png1);
+    mock_offer_set(&m, 62, true, false, "image/png\n");
+    n = switchblade_mac_read_clipboard_image(1, (const uint8_t *)imgs, strlen(imgs), out, sizeof(out));
+    CHECK(n > 0u && n < sizeof(out));
+    out[n] = '\0';
+    CHECK(access((const char *)out, F_OK) == 0);
+    mock_offer_set(&m, 63, true, false, "image/png\nx-kde-passwordManagerHint\n");
+    CHECK(switchblade_mac_read_clipboard_image(1, (const uint8_t *)imgs, strlen(imgs), out, sizeof(out)) == 0u);
+    mock_offer_set(&m, 64, true, false, "image/png\n");
+    m.stream_png_len = (16u * 1024u * 1024u) + 4096u;
+    n = switchblade_mac_read_clipboard_image(1, (const uint8_t *)imgs, strlen(imgs), out, sizeof(out));
+    CHECK(n == 10u && memcmp(out, "!too_large", 10u) == 0);
+    mock_offer_join(&m);
+    g_test_headless = true;
+
     // Data-control compositor, unset WAYLAND_DISPLAY, and forced wl-paste stay off the offer path.
     m.text_data = (const uint8_t *)"ignored"; m.text_len = 7;
-    mock_offer_set(&m, 57, true, false, "text/plain;charset=utf-8\n");
+    mock_offer_set(&m, 65, true, false, "text/plain;charset=utf-8\n");
     rc_before = m.receive_calls;
     g_test_wl_no_dc = false;
     CHECK(switchblade_mac_clipboard_poll(1, buf, sizeof(buf)) == 0u);
@@ -488,4 +534,103 @@ static void test_wl_data_device_offer_poll(const char *root) {
     if (old_path[0]) setenv("PATH", old_path, 1);
     (void)sigaction(SIGPIPE, &sa_old, NULL);
     printf("PASS test_wl_data_device_offer_poll\n");
+}
+
+bool sb_test_xfixes_decode(uint8_t ev_base, uint32_t clip_atom, const uint8_t raw[32],
+                           uint32_t *out_owner, uint32_t *out_ts);
+
+// #1451: Hidden-panel clipboard watcher wakes once per new selection generation, stays idle when
+// unchanged, never spawns wl-paste on Wayland compositors without data-control, and decodes
+// XFIXES 2.0 SelectionNotify wire events accurately.
+static void test_clip_watch_hidden_wake(const char *root) {
+    char bin[256], logp[256], script[512], old_path[1024] = { 0 };
+    const char *ep = getenv("PATH");
+    if (ep) snprintf(old_path, sizeof(old_path), "%s", ep);
+    snprintf(bin, sizeof(bin), "%s/cw-bin", root);
+    snprintf(logp, sizeof(logp), "%s/cw.log", root);
+    CHECK(mkdir(bin, 0700) == 0);
+    snprintf(script, sizeof(script),
+        "#!/bin/sh\n"
+        "echo \"$*\" >> '%s'\n"
+        "if [ \"$1\" = \"--list-types\" ]; then printf 'text/plain;charset=utf-8\\n'; exit 0; fi\n"
+        "printf '%%s' \"$SB_CW_TEXT\"\n", logp);
+    write_script(bin, "wl-paste", script);
+    setenv("PATH", bin, 1);
+    setenv("WAYLAND_DISPLAY", "wayland-test-cw", 1);
+    unsetenv("DISPLAY");
+    unsetenv("SWITCHBLADE_WL_PASTE_POLL");
+
+    // Disabled by default and rejected for host 0 or headless hosts.
+    g_test_headless = true;
+    g_test_gen = 10; g_test_exact = true; g_test_wl_no_dc = false;
+    CHECK(switchblade_mac_clipboard_watch(0, 1) == 0u);
+    CHECK(switchblade_mac_clipboard_watch(1, 1) == 0u);
+    int to = 2000;
+    CHECK(os_lin_clip_watch_prepare(&to) == -1 && to == 2000);
+    CHECK(!os_lin_clip_watch_finish(POLLIN));
+
+    // Seed baseline via clipboard_sync, then enable watch on a live (non-headless) host.
+    g_test_headless = false;
+    setenv("SB_CW_TEXT", "seed", 1);
+    CHECK(switchblade_mac_clipboard_sync(1) == 1u);
+    CHECK(switchblade_mac_clipboard_watch(1, 1) == 1u);
+    unlink(logp);
+
+    // Idle: no wakeup, timeout untouched, zero wl-paste spawns.
+    to = 2000;
+    CHECK(os_lin_clip_watch_prepare(&to) == -1 && to == 2000);
+    CHECK(!os_lin_clip_watch_finish(0));
+    CHECK(count_lines(logp) == 0);
+
+    // Five rapid copies (gen 11..15): each wakes once, deduplicates before poll, and is captured.
+    uint8_t buf[128];
+    for (int i = 1; i <= 5; i++) {
+        char want[32];
+        snprintf(want, sizeof(want), "copied text %d", i);
+        setenv("SB_CW_TEXT", want, 1);
+        g_test_gen = (uint64_t)(10 + i);
+        to = 2000;
+        CHECK(os_lin_clip_watch_prepare(&to) == -1 && to == 0);
+        CHECK(os_lin_clip_watch_finish(POLLIN));
+        CHECK(!os_lin_clip_watch_finish(POLLIN)); // deduplicated until polled
+        uint64_t n = switchblade_mac_clipboard_poll(1, buf, sizeof(buf));
+        CHECK(n == strlen(want) && memcmp(buf, want, n) == 0);
+        CHECK(!os_lin_clip_watch_finish(0));
+    }
+
+    // GNOME/Mutter (no data-control): never wakes, leaves timeout untouched, zero wl-paste spawns.
+    g_test_gen = 0; g_test_exact = false; g_test_wl_no_dc = true;
+    unlink(logp);
+    to = 2000;
+    CHECK(os_lin_clip_watch_prepare(&to) == -1 && to == 2000);
+    CHECK(!os_lin_clip_watch_finish(0));
+    CHECK(count_lines(logp) == 0);
+
+    // Disabling stops wakeups on subsequent generations.
+    g_test_wl_no_dc = false;
+    g_test_gen = 20; g_test_exact = true;
+    CHECK(switchblade_mac_clipboard_watch(1, 0) == 1u);
+    to = 2000;
+    CHECK(os_lin_clip_watch_prepare(&to) == -1 && to == 2000);
+    CHECK(!os_lin_clip_watch_finish(POLLIN));
+
+    // XFIXES 2.0 SelectionNotify wire layout (owner @ 8, selection @ 12, selection_timestamp @ 20).
+    uint8_t ev[32] = { 0 };
+    uint32_t owner = 0x01200007u, clip_atom = 312u, other_atom = 1u, sel_ts = 987654u;
+    ev[0] = (uint8_t)(87u | 0x80u); // first_event 87 with SendEvent bit set
+    memcpy(ev + 8, &owner, 4);
+    memcpy(ev + 12, &clip_atom, 4);
+    memcpy(ev + 20, &sel_ts, 4);
+    uint32_t got_owner = 0, got_ts = 0;
+    CHECK(sb_test_xfixes_decode(87u, clip_atom, ev, &got_owner, &got_ts));
+    CHECK(got_owner == owner && got_ts == sel_ts);
+    CHECK(!sb_test_xfixes_decode(88u, clip_atom, ev, &got_owner, &got_ts));
+    memcpy(ev + 12, &other_atom, 4);
+    CHECK(!sb_test_xfixes_decode(87u, clip_atom, ev, &got_owner, &got_ts));
+
+    g_test_headless = true;
+    unsetenv("SB_CW_TEXT");
+    unsetenv("WAYLAND_DISPLAY");
+    if (old_path[0]) setenv("PATH", old_path, 1);
+    printf("PASS test_clip_watch_hidden_wake\n");
 }
