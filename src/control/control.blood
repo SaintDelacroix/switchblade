@@ -334,14 +334,14 @@ priv fn ctl_enter_named_mode(
 ) -> Option<str> needs { AppServices, std.sys.Clock, std.sys.Random } {
     let low = std.text.lower(std.text.trim(raw_mode))
     if onb_parse_mode_step(low) is .Some(step) {
-        if reveal && !st.visible { app_summon(mut st, mut vs, host, now_ns) }
-        app_enter_mode(mut st, mut vs, host, ViewMode.Onboarding)
+        if reveal && !st.visible { app_summon_mode(mut st, mut vs, host, ViewMode.Onboarding, now_ns) }
+        else { app_enter_mode(mut st, mut vs, host, ViewMode.Onboarding) }
         app_onboarding_go(mut st, step)
         .Some("onboarding")
     } else {
         let m = ViewMode.parse(raw_mode) ?? return .None
-        if reveal && !st.visible { app_summon(mut st, mut vs, host, now_ns) }
-        app_enter_mode(mut st, mut vs, host, m)
+        if reveal && !st.visible { app_summon_mode(mut st, mut vs, host, m, now_ns) }
+        else { app_enter_mode(mut st, mut vs, host, m) }
         .Some(ctl_mode_name(st.mode))
     }
 }
@@ -510,6 +510,7 @@ priv fn ctl_dispatch_live(
         ControlOp.ActiveTab => ctl_ok_encode(ctl_active_tab_wire(host_read_active_browser_tab(host, st.run_mode()))),
         ControlOp.Search => {
             let q = json_str(req, "query")
+            if !st.redacts_private() { let _ = app_clip_prune_expired(mut st, now_epoch_s()) }
             app_prepare_root_sources(mut st, host, q, now_ns)
             ctl_ok_json(ctl_rows_json(ctl_live_root_rows(st, q, ctl_search_limit(req), false)))
         }
@@ -532,9 +533,19 @@ priv fn ctl_dispatch_live(
                 .Some((row, if by_slug { "" } else { q_target.clone() }))
             } else if audio {
                 return ctl_err_json("Audio device unavailable")
-            } else if OverrideStore.ext_allows(st.overrides, q_target) && ExtRegistry.find_uri(st.catalog.exts, q_target) is .Some(ecmd) {
+            } else if low.starts_with("cmd:") {
+                if deep_link_find_action(low[4..low.len()]) is .Some(act) && !deep_link_action_available(act, st.platform) {
+                    return ctl_err_json("$q_target: ${st.platform.unavailable()}")
+                }
+                return ctl_err_json("unknown command: $q_target")
+            } else if ExtRegistry.find_uri(st.catalog.exts, q_target) is .Some(ecmd) {
+                if !OverrideStore.ext_allows(st.overrides, q_target) {
+                    return ctl_err_json("extension command is disabled: $q_target")
+                }
                 let row = row_from_ext(ecmd, RowBuildFlags { pinned: OverrideStore.is_pinned(st.overrides, ecmd.uri_key), has_sel: app_script_selection(st).len() > 0 }, RankReceipt {})
                 .Some((row, ""))
+            } else if low.starts_with("ext:") {
+                return ctl_err_json("unknown extension command: $q_target")
             } else {
                 app_prepare_root_sources(mut st, host, q_target, now_ns)
                 let rows = ctl_live_root_rows(st, q_target, 5, true)
