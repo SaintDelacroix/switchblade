@@ -101,6 +101,8 @@ priv fn ctl_config_apply_live_effect(mut st: LauncherState, host: HostHandle, id
                 }
             }
         }
+        ConfigKey.MenuBarMeeting => app_apply_menu_bar_meeting_change(mut st, host, st.overrides.menu_bar_meeting.enabled)
+        ConfigKey.MenuBarMeetingLead | ConfigKey.MenuBarMeetingHideAfter | ConfigKey.MenuBarMeetingHideTitles | ConfigKey.MenuBarMeetingLinksOnly => app_apply_menu_bar_meeting_change(mut st, host, false)
         ConfigKey.ScreenSharePrivate => host_set_screen_share_private(host, st.overrides.screen_share_private)
         ConfigKey.AutoUpdates => st.rt.updater.automatic = st.overrides.auto_updates
         ConfigKey.Appearance => app_sync_appearance(mut st, host)
@@ -303,6 +305,7 @@ priv fn ctl_config_mutate_one_live(mut st: LauncherState, host: HostHandle, idx:
             let next_json = config_value_json(id, after_snap)
             let changed = next_json != prev_json
             let prev_pref = st.overrides.summon_hotkey
+            let prev_ov = st.overrides.summon_hotkey_override
             let prev_active = st.panel.active_summon_hotkey
             let prev_reg = st.panel.active_hotkey_registered
             let prev_sp = st.panel.spotlight_owns_cmd_space
@@ -315,6 +318,7 @@ priv fn ctl_config_mutate_one_live(mut st: LauncherState, host: HostHandle, idx:
             if st.is_live() && next_tsv != prev_tsv {
                 if !try_save_override_store(st.home, next_ov) {
                     if summon_applied {
+                        st.overrides.summon_hotkey_override = prev_ov
                         app_rollback_summon_hotkey(mut st, host, prev_pref, prev_active, prev_reg, prev_sp)
                     }
                     return ctl_err_json("failed to persist overrides")
@@ -358,6 +362,7 @@ priv fn ctl_config_reset_all_live(mut st: LauncherState, host: HostHandle, now_n
 
     let summon_changed = st.overrides.summon_hotkey != SummonHotkey.Auto
     let prev_pref = st.overrides.summon_hotkey
+    let prev_summon_ov = st.overrides.summon_hotkey_override
     let prev_active = st.panel.active_summon_hotkey
     let prev_reg = st.panel.active_hotkey_registered
     let prev_sp = st.panel.spotlight_owns_cmd_space
@@ -369,6 +374,7 @@ priv fn ctl_config_reset_all_live(mut st: LauncherState, host: HostHandle, now_n
     let wrote_ov = st.is_live() && next_ov_tsv != prev_ov_tsv
     if wrote_ov && !try_save_override_store(st.home, next_ov) {
         if summon_changed {
+            st.overrides.summon_hotkey_override = prev_summon_ov
             app_rollback_summon_hotkey(mut st, host, prev_pref, prev_active, prev_reg, prev_sp)
         }
         return ctl_err_json("failed to persist overrides")
@@ -388,6 +394,7 @@ priv fn ctl_config_reset_all_live(mut st: LauncherState, host: HostHandle, now_n
                 let _ = host_write_config_text(st.home, "overrides.tsv", prev_ov_tsv)
             }
             if summon_changed {
+                st.overrides.summon_hotkey_override = prev_summon_ov
                 app_rollback_summon_hotkey(mut st, host, prev_pref, prev_active, prev_reg, prev_sp)
             }
             return ctl_err_json("failed to persist glass config")
@@ -405,6 +412,7 @@ priv fn ctl_config_reset_all_live(mut st: LauncherState, host: HostHandle, now_n
                 let _ = host_write_config_text(st.home, "overrides.tsv", prev_ov_tsv)
             }
             if summon_changed {
+                st.overrides.summon_hotkey_override = prev_summon_ov
                 app_rollback_summon_hotkey(mut st, host, prev_pref, prev_active, prev_reg, prev_sp)
             }
             return ctl_err_json("failed to persist gif config")
