@@ -51,8 +51,18 @@ priv fn app_toggle_clip_pin(mut st: LauncherState, mut vs: LauncherViewState, ho
 
 priv fn app_exec_clip_action(mut st: LauncherState, host: HostHandle, action: RowActionKind, now_ns: u64) needs { AppServices, std.sys.Clock } {
     let live_io = st.is_live()
+    if !(action is RowActionKind.ClearClips) && (st.overlay.confirm_clear_clips is .Some) {
+        let _ = app_clear_system_confirm(mut st)
+    }
     match action {
         RowActionKind.ClearClips => {
+            let unpinned = ClipboardHistory.unpinned_count(st.clipboard)
+            if unpinned == 0 {
+                let _ = app_clear_system_confirm(mut st)
+                app_set_toast(mut st, "No unpinned clips to clear", now_ns)
+                return ()
+            }
+            if app_try_arm_clear_clips_confirm(mut st, unpinned, now_ns) { return () }
             let prev = st.clipboard.clone()
             ClipboardHistory.clear_unpinned(mut st.clipboard)
             if !app_save_clipboard(st) {
@@ -690,7 +700,7 @@ priv fn app_sync_live_widgets(mut st: LauncherState, now_s: i64) {
 /// the upcoming-meeting banner stay live without prompting for Calendar permission or IP geolocation.
 priv fn app_prefetch_live_widgets(mut st: LauncherState, host: HostHandle) needs { AppServices, std.sys.Clock } {
     if st.is_live() && !(st.mode is ViewMode.Onboarding) {
-        app_oc_refresh_sessions(mut st, host, std.sys.Clock.now())
+        if st.overrides.opencode_enabled { app_oc_refresh_sessions(mut st, host, std.sys.Clock.now()) }
         let now_s = now_epoch_s()
         app_rates_prefetch_daily(mut st, host, now_s)
         app_refresh_widget_data(mut st, host, now_s, true)

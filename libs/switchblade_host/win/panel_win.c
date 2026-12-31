@@ -26,6 +26,7 @@ extern void switchblade_win_capture_target(HWND panel);
 extern uint64_t switchblade_win_camera_sync(uint64_t host);
 extern void switchblade_win_camera_shutdown(uint64_t host);
 extern void switchblade_win_preview_close(void);
+extern void switchblade_win_thumbs_release_previews(void);
 extern void switchblade_win_preview_destroy(void);
 extern void switchblade_win_preview_set_panel(void *panel);
 
@@ -475,6 +476,7 @@ uint64_t switchblade_mac_on_set_visible(uint64_t host, uint64_t visible) {
             switchblade_win_tray_note_panel_visible(false, from_blur);
             switchblade_win_preview_close();
             switchblade_win_camera_shutdown(host);
+            if (hwnd) switchblade_win_thumbs_release_previews();
             HWND cur_fg = GetForegroundWindow();
             SbPanelRestoreState restore = {
                 .suppressed = (suppressed != 0),
@@ -717,6 +719,16 @@ uint64_t switchblade_mac_read_glass_knobs(uint64_t host, SwitchbladeGlassKnobs *
     if (!knobs || count < 1u || g_knobs_host != host) return 0u;
     knobs[0] = g_last_knobs;
     return 1u;
+}
+
+uint64_t switchblade_mac_set_glass_presets(uint64_t host, const uint8_t *tsv, uint64_t tsv_len) {
+    (void)host; (void)tsv; (void)tsv_len;
+    return 1u;
+}
+
+uint64_t switchblade_mac_read_glass_preset_name(uint64_t host, uint8_t *buf, uint64_t cap) {
+    (void)host; (void)buf; (void)cap;
+    return 0u;
 }
 
 uint64_t switchblade_mac_toggle_knobs(uint64_t host, uint64_t mode) {

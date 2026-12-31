@@ -73,6 +73,7 @@ priv fn app_copy_clip(mut st: LauncherState, host: HostHandle, ci: u64, dismiss:
 
 /// Copy the selected Clipboard row and hide a live panel when the copy succeeds.
 priv fn app_copy_selected_clip_and_hide(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    if st.overlay.confirm_clear_clips is .Some { let _ = app_clear_system_confirm(mut st) }
     let ci = clip_selected_item_idx(st) ?? return ()
     app_copy_clip(mut st, host, ci, true, now_ns)
 }
@@ -98,6 +99,7 @@ priv fn app_clip_ask_selected(mut st: LauncherState, mut vs: LauncherViewState, 
 /// Ask AI About This Clip: open Ask AI on a fresh thread with clip `ci` attached as clipboard context,
 /// ready for a question. A run in progress or an AI command result is set aside the way New Thread does.
 priv fn app_clip_ask_ai(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, ci: u64, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    if !st.overrides.opencode_enabled { app_set_toast(mut st, OC_DISABLED_TOAST, now_ns); return () }
     let ctx_text = clip_ai_context(st.clipboard.items[ci])
     if ctx_text.len() == 0 {
         app_set_toast(mut st, "No text to ask about", now_ns)

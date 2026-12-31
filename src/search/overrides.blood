@@ -132,6 +132,8 @@ pub struct OverrideStore {
     pub app_icon: str = DEFAULT_APP_ICON
     pub app_icon_blood: bool = false
     pub ui_scale: str = "default"
+    /// Enable the OpenCode integration (`OE` row only when false).
+    pub opencode_enabled: bool = true
     pub opencode_url: str = ""
     /// Settings › OpenCode › Default AI Command Model (`provider/model[#variant]`); "" uses each command's default.
     pub ai_model: str = ""
@@ -169,6 +171,8 @@ pub struct OverrideStore {
     pub files_in_search: bool = true
     /// Index executables on PATH as Script Commands on Linux (`SP` row; defaults to false).
     pub scripts_scan_path: bool = false
+    /// Record copied and pasted calculations and conversions in Calculator History (`CH` row only when false).
+    pub record_calc_history: bool = true
     /// The fiat code money converts to when a query names no target (`DC` row once explicitly chosen).
     pub default_currency: str = DEFAULT_CURRENCY
     pub default_currency_set: bool = false
@@ -342,6 +346,12 @@ pub fn cmd_key_is_protected_from_hide(key: str) -> bool {
 @budget(max_heap_allocs: 0)
 pub fn cmd_key_is_builtin_manageable(key: str) -> bool {
     std.text.starts_with(key, "cmd:") && key != "cmd:update_install"
+}
+
+/// True for persistent Switchblade setting and OS pane keys shown in Root search.
+@budget(max_heap_allocs: 0)
+pub fn pane_key_is_manageable(key: str) -> bool {
+    std.text.starts_with(key, "setting:") || std.text.starts_with(key, "pane:")
 }
 
 @budget(max_heap_allocs: 0)

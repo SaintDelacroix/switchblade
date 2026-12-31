@@ -69,6 +69,8 @@ typedef struct SwitchbladeDesktop {
     void              *knobs_ctrl;
     bool               knobs_want_open;
     SwitchbladeGlassKnobs    knobs;
+    uint8_t           *knobs_presets_tsv;
+    size_t             knobs_presets_len;
 
     NSStatusItem      *status_item;
     id                 status_target;
@@ -210,6 +212,7 @@ DESKTOP_INTERNAL bool             desktop_post_left_arrows(CGEventSourceRef src,
 // desktop_clip_mac.m
 DESKTOP_INTERNAL bool pasteboard_items_have_lazy_promises(NSArray<NSPasteboardItem *> *items);
 DESKTOP_INTERNAL bool pasteboard_has_lazy_promises(NSPasteboard *pb);
+DESKTOP_INTERNAL void switchblade_clip_mark_seen(SwitchbladeDesktop *d, NSInteger cc);
 DESKTOP_INTERNAL void switchblade_clip_watch_shutdown(SwitchbladeDesktop *d);
 
 // desktop_chrome_mac.m
@@ -217,6 +220,7 @@ DESKTOP_INTERNAL void     desktop_cancel_summon_motion(NSWindow *win, bool reset
 DESKTOP_INTERNAL void     desktop_begin_summon_lift(SwitchbladeDesktop *d, NSWindow *win);
 DESKTOP_INTERNAL uint64_t desktop_open_pref_pane(NSString *spec);
 DESKTOP_INTERNAL void     desktop_sync_keep_awake_status(bool active);
+DESKTOP_INTERNAL void     desktop_drag_snap_cancel(void);
 
 // system_mac.m
 DESKTOP_INTERNAL bool     desktop_keep_awake_status(void);

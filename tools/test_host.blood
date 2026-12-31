@@ -323,6 +323,13 @@ priv fn run_linux_in(cc_prog: str, work: str) needs { std.sys.Env, std.sys.Fs, s
         "libs/gui2/linux/os_linux_sysmon.c", "libs/gui2/linux/os_linux_http_curl.c",
         "libs/gui2/linux/os_linux_http_parse.c", "-lpthread",
     ])?
+    if env.has_wgpu && is_file("$LINUX_HOST_BUILD/wgpu-include/webgpu/wgpu.h") {
+        let wraps = "-Wl,--wrap=wgpuCreateInstance,--wrap=wgpuInstanceRequestAdapter,--wrap=wgpuInstanceCreateSurface,--wrap=wgpuSurfaceRelease,--wrap=wgpuDeviceCreateTexture,--wrap=wgpuTextureDestroy,--wrap=wgpuDeviceCreateBindGroup"
+        run_suite_parts(cc, mut counts, "wgpu_mem_linux_test",
+            ["-I$LINUX_HOST_BUILD/wgpu-include", "tests/wgpu_mem_linux_test.c", lib_gui.clone(), lib_wgpu.clone()], fl.all_wgpu_libs, [wraps, "-lpthread", "-ldl", "-lm"])?
+    } else {
+        skip_suite(mut counts, "wgpu_mem_linux_test", wgpu_skip)
+    }
     if env.has_wgpu {
         run_suite_parts(cc, mut counts, "frost_linux_test",
             ["tests/frost_linux_test.c", lib_gui.clone(), lib_wgpu.clone()], fl.all_wgpu_libs, ["-lpthread", "-ldl", "-lm"])?
@@ -398,6 +405,7 @@ priv fn run_linux_in(cc_prog: str, work: str) needs { std.sys.Env, std.sys.Fs, s
     run_suite_parts(cc, mut counts, "text_linux_test",
         ["tests/text_linux_test.c", "libs/gui2/linux/text_linux.c", "libs/gui2/linux/text_linux_fallback.c"], fl.text, ["-lm"])?
     run_suite(cc, mut counts, "theme_linux_test", ["tests/theme_linux_test.c", "-lpthread"])?
+    run_suite(cc, mut counts, "thumb_budget_core_test", ["tests/thumb_budget_core_test.c", "-lm"])?
     run_suite(cc, mut counts, "watch_linux_test", ["tests/watch_linux_test.c", "-lpthread"])?
     run_suite_parts(cc, mut counts, "wayland_backdrop_linux_test", ["tests/wayland_backdrop_linux_test.c"], fl.wl_xcb, ["-lm"])?
     run_suite_parts(cc, mut counts, "wayland_repeat_linux_test",
@@ -483,11 +491,13 @@ priv fn run_mac_in(work: str) needs { std.sys.Env, std.sys.Process, std.sys.Stdi
     run_mac_suite(cc, mut counts, "cursor_rects_mac_test", objc, ["Cocoa"], ["libs/ui/mac/a11y_mac.m", "tests/cursor_rects_mac_test.m"])?
     run_mac_suite(cc, mut counts, "dict_mac_test", cc.cflags, ["Cocoa", "CoreServices"], ["-Wl,-dead_strip", "tests/dict_mac_test.m"])?
     run_mac_suite(cc, mut counts, "drag_mac_test", cc.cflags, ["Cocoa", "UniformTypeIdentifiers"], ["tests/drag_mac_test.m"])?
+    run_mac_suite(cc, mut counts, "drag_snap_mac_test", cc.cflags, ["Cocoa", "Carbon"], ["tests/drag_snap_mac_test.m"])?
     run_mac_suite(cc, mut counts, "eject_mac_test", cc.cflags,
         ["Cocoa", "ApplicationServices", "IOKit", "CoreAudio", "AudioToolbox", "ServiceManagement"], ["-Wl,-dead_strip", "tests/eject_mac_test.m"])?
     run_mac_suite(cc, mut counts, "keep_awake_mac_test", cc.cflags,
         ["Cocoa", "Carbon", "ApplicationServices", "QuartzCore", "IOKit", "CoreAudio", "AudioToolbox", "ServiceManagement"], ["-Wl,-dead_strip", "tests/keep_awake_mac_test.m"])?
     run_mac_suite(cc, mut counts, "keys_mac_test", cc.cflags, ["Cocoa", "Carbon"], ["tests/keys_mac_test.m"])?
+    run_mac_suite(cc, mut counts, "knobs_mac_test", cc.cflags, ["Cocoa", "QuartzCore"], ["tests/knobs_mac_test.m"])?
     run_mac_suite(cc, mut counts, "menu_items_mac_test", cc.cflags,
         ["Cocoa", "Carbon", "ApplicationServices"], ["-Wl,-dead_strip", "tests/menu_items_mac_test.m"])?
     run_mac_suite(cc, mut counts, "open_dialog", objc, ["Foundation", "ApplicationServices"], ["tests/open_dialog.m"])?
@@ -498,6 +508,7 @@ priv fn run_mac_in(work: str) needs { std.sys.Env, std.sys.Process, std.sys.Stdi
         ["-Ilibs/ui", "libs/ui/mac/metal_mac.m", "libs/ui/mac/a11y_mac.m", "tests/shell_mac_test.m"])?
     run_mac_suite(cc, mut counts, "snippets_mac_test", cc.cflags, ["Cocoa", "Carbon", "ApplicationServices"], ["tests/snippets_mac_test.m"])?
     run_mac_suite(cc, mut counts, "storage_dataless_mac_test", cc.cflags, ["Cocoa"], ["tests/storage_dataless_mac_test.m"])?
+    run_suite(cc, mut counts, "thumb_budget_core_test", ["tests/thumb_budget_core_test.c"])?
     run_mac_suite(cc, mut counts, "thumb_mac_test", cc.cflags,
         ["Cocoa", "ImageIO", "QuartzCore", "UniformTypeIdentifiers"], ["-Wl,-dead_strip", "tests/thumb_mac_test.m"])?
     run_mac_suite(cc, mut counts, "update_mac_test", cc.cflags,
@@ -596,10 +607,15 @@ priv fn run_win_in(cc_prog: str, work: str) needs { std.sys.Process, std.sys.Std
     run_win_core(cc, mut counts, "keys_win_override_test")?
     run_win_suite(cc, mut counts, "keys_win_test", "keys_win_test", ["tests/keys_win.c"], ["-luser32"])?
     run_win_suite(cc, mut counts, "d3d12_adapter_win_test", "d3d12_adapter_win_test", ["-Ilibs/ui/win", "tests/d3d12_adapter_win_test.c"], [])?
+    run_win_suite(cc, mut counts, "d3d11_present_win_test (D3D12->D3D11 WARP)", "d3d11_present_win_test",
+        ["-Ilibs/ui/win", "-Ilibs/ui/mac", "-DCOBJMACROS", "-DUI_WIN_TEST",
+         "tests/d3d11_present_win_test.c", "libs/ui/win/d3d12_win.c", "libs/ui/win/text_win.c"],
+        ["-ld3d12", "-ldxgi", "-ldwrite", "-ldxguid", "-lole32", "-loleaut32", "-luuid", "-luser32", "-lgdi32"])?
     run_win_suite(cc, mut counts, "preview_win_test", "preview_win_test",
         ["-DPREVIEW_WIN_TEST_HOOKS", "tests/preview_win_test.c", "libs/switchblade_host/win/preview_win.c"],
         ["-lole32", "-lwindowscodecs", "-luuid", "-lgdi32", "-luser32", "-ldwmapi", "-lshell32", "-ladvapi32"])?
     run_win_core(cc, mut counts, "icons_win_core_test")?
+    run_win_core(cc, mut counts, "thumb_budget_core_test")?
     run_win_core(cc, mut counts, "update_win_core_test")?
     run_win_suite(cc, mut counts, "icons_win_test", "icons_win_test",
         ["-DICONS_WIN_TEST_HOOKS", "tests/icons_win_test.c", "libs/switchblade_host/win/icons_win.c", "libs/switchblade_host/mac/clip_blob_mem.c"],
