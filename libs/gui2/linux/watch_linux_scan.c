@@ -194,8 +194,10 @@ static void watch_drop_index(LinuxWatch *w, int ix) {
     watch_slot_release(w, ix);
 }
 
+static void watch_drop_or_demote(LinuxWatch *w, int ix);
+
 // Removes all watches of target_kind at `prefix` or strictly beneath `prefix/`.
-// Entries still serving as an app-dir ancestor are demoted instead of unwatched.
+// Entries still serving as an app-dir ancestor or theme watch are demoted instead of unwatched.
 static void watch_drop_subtree(LinuxWatch *w, const char *prefix, int target_kind) {
     size_t plen = strlen(prefix);
     if (plen == 0u) return;
@@ -205,14 +207,7 @@ static void watch_drop_subtree(LinuxWatch *w, const char *prefix, int target_kin
         bool match = (strcmp(e->path, prefix) == 0) ||
                      (strncmp(e->path, prefix, plen) == 0 && e->path[plen] == '/');
         if (!match) continue;
-        if (e->app_anc_for != 0u) {
-            watch_count_adjust(w, e->kind, -1);
-            e->kind = WATCH_APP_ANCESTOR;
-            e->app_index = -1;
-        } else {
-            (void)inotify_rm_watch(w->ino_fd, e->wd);
-            watch_drop_index(w, i);
-        }
+        watch_drop_or_demote(w, i);
     }
 }
 
@@ -259,7 +254,7 @@ static int watch_add(
                 e->kind = WATCH_APP_SUBDIR;
                 e->app_index = app_index;
             }
-        } else if (e->kind == WATCH_APP_ANCESTOR) {
+        } else if (kind == WATCH_FILE_DIR && (e->kind == WATCH_APP_ANCESTOR || e->kind == WATCH_THEME_DIR)) {
             e->kind = WATCH_FILE_DIR;
             e->app_index = -1;
         }
@@ -267,7 +262,7 @@ static int watch_add(
             watch_count_adjust(w, old_kind, -1);
             watch_count_adjust(w, e->kind, 1);
         }
-        if (kind == e->kind || old_kind == WATCH_APP_ANCESTOR) {
+        if (kind == e->kind || old_kind == WATCH_APP_ANCESTOR || old_kind == WATCH_THEME_DIR) {
             bool keep_depth = old_kind == WATCH_FILE_DIR && kind == WATCH_FILE_DIR && e->depth < depth;
             if (strcmp(e->path, path) == 0) {
                 if (!keep_depth) e->depth = depth;
@@ -310,10 +305,8 @@ static int watch_add(
     return wd;
 }
 
-// ============================================================================
-// .desktop watches (with ancestor landing so a not-yet-created dir attaches itself)
-// ============================================================================
-// Drops an app dir's ancestor landing without disturbing a file watch that shares its wd.
+#include "watch_linux_theme.h"
+
 static void app_anchor_release(LinuxWatch *w, int i) {
     int wd = w->app_anchor_wd[i];
     w->app_anchor_wd[i] = -1;
@@ -321,10 +314,7 @@ static void app_anchor_release(LinuxWatch *w, int i) {
     if (ix < 0) return;
     WatchEnt *e = &w->ents[ix];
     e->app_anc_for &= ~((uint32_t)1u << (uint32_t)i);
-    if (e->kind == WATCH_APP_ANCESTOR && e->app_anc_for == 0) {
-        (void)inotify_rm_watch(w->ino_fd, wd);
-        watch_drop_index(w, ix);
-    }
+    if (e->kind == WATCH_APP_ANCESTOR && e->app_anc_for == 0) watch_drop_or_demote(w, ix);
 }
 
 // Recursively watches non-hidden, non-symlink subdirectories of an applications/ root so
@@ -549,16 +539,10 @@ static void sb_watch_refresh(LinuxWatch *w) {
         bool alive = lstat(e->path, &st) == 0 && S_ISDIR(st.st_mode) &&
                      (e->ino == 0 || (st.st_dev == e->dev && st.st_ino == e->ino));
         if (alive) continue;
-        if (e->app_anc_for != 0u) {
-            watch_count_adjust(w, e->kind, -1);
-            e->kind = WATCH_APP_ANCESTOR;
-            e->app_index = -1;
-        } else {
-            (void)inotify_rm_watch(w->ino_fd, e->wd);
-            watch_drop_index(w, i);
-        }
+        watch_drop_or_demote(w, i);
     }
     for (int i = 0; i < w->app_dir_count; i++) sb_watch_app_attach(w, i);
+    for (int i = 0; i < w->theme_dir_count; i++) sb_watch_theme_attach(w, i);
     sb_watch_walk_root(w);
 }
 
@@ -660,6 +644,7 @@ static void handle_event(LinuxWatch *w, const struct inotify_event *ev) {
     if (ev->mask & IN_Q_OVERFLOW) {
         latch_files_full(w);
         w->apps_dirty = true;
+        w->theme_dirty = true;
         w->overflow_pending = true;
         return;
     }
@@ -668,7 +653,9 @@ static void handle_event(LinuxWatch *w, const struct inotify_event *ev) {
     WatchEnt *e = &w->ents[ix];
 
     if (ev->mask & IN_IGNORED) {
+        uint8_t tfor = e->theme_for, tanc = e->theme_anc_for;
         watch_drop_index(w, ix);
+        sb_watch_theme_on_gone(w, tfor, tanc);
         return;
     }
     if (ev->mask & (IN_DELETE_SELF | IN_MOVE_SELF | IN_UNMOUNT)) {
@@ -685,6 +672,7 @@ static void handle_event(LinuxWatch *w, const struct inotify_event *ev) {
         int kind = e->kind;
         int app_index = e->app_index;
         uint32_t anc = e->app_anc_for;
+        uint8_t tfor = e->theme_for, tanc = e->theme_anc_for;
         char gone[WL_PATH_CAP];
         snprintf(gone, sizeof(gone), "%s", e->path);
         if (ev->mask & IN_MOVE_SELF) (void)inotify_rm_watch(w->ino_fd, ev->wd);
@@ -692,6 +680,7 @@ static void handle_event(LinuxWatch *w, const struct inotify_event *ev) {
         for (int i = 0; i < w->app_dir_count; i++) {
             if (anc & ((uint32_t)1u << (uint32_t)i)) w->app_anchor_wd[i] = -1;
         }
+        sb_watch_theme_on_gone(w, tfor, tanc);
         if (kind == WATCH_APP_DIR) {
             w->app_wd[app_index] = -1;
             watch_drop_subtree(w, gone, WATCH_APP_SUBDIR);
@@ -700,11 +689,16 @@ static void handle_event(LinuxWatch *w, const struct inotify_event *ev) {
         } else if (kind == WATCH_APP_SUBDIR) {
             watch_drop_subtree(w, gone, WATCH_APP_SUBDIR);
             w->apps_dirty = true;
-        } else if (kind != WATCH_APP_ANCESTOR) {
+        } else if (kind != WATCH_APP_ANCESTOR && kind != WATCH_THEME_DIR) {
             watch_drop_subtree(w, gone, WATCH_FILE_DIR);
             queue_path(w, gone);
         }
         return;
+    }
+    if (e->theme_for != 0u || e->theme_anc_for != 0u) {
+        ix = sb_watch_theme_event(w, ev, ix);
+        if (ix < 0) return;
+        e = &w->ents[ix];
     }
     if (e->app_anc_for != 0u && ev->len > 0 && ev->name[0] != 0 &&
         (ev->mask & (IN_CREATE | IN_MOVED_TO))) {
@@ -727,7 +721,7 @@ static void handle_event(LinuxWatch *w, const struct inotify_event *ev) {
             e = &w->ents[ix];
         }
     }
-    if (e->kind == WATCH_APP_ANCESTOR) return;
+    if (e->kind == WATCH_APP_ANCESTOR || e->kind == WATCH_THEME_DIR) return;
     if (ev->len == 0 || ev->name[0] == 0) return;
 
     char path[WL_PATH_CAP];

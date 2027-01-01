@@ -553,13 +553,34 @@ priv fn parse_theme_toml(text: str) -> CustomTheme {
     out
 }
 
-/// Map Omarchy's `colors.toml` (`mode`, `background`, `foreground`, `accent`, `selection`, ANSI
-/// `color1`/`color2`/`color3`/`color8`) onto a `CustomTheme`, deriving missing companion surfaces.
+@budget(max_heap_allocs: 0)
+priv fn theme_first_color(a: Option<ThemeRgba>, b: Option<ThemeRgba>) -> Option<ThemeRgba> {
+    match a {
+        .Some(_) => a
+        .None => b
+    }
+}
+
+/// Map Omarchy's `colors.toml` onto a `CustomTheme`, supporting both current semantic keys
+/// (`mode`, `background`, `lighter_background`, `foreground`, `muted`, `dark_foreground`,
+/// `accent`, `selection`, `red`, `green`, `yellow`) and legacy ANSI keys
+/// (`selection_background`, `color1`, `color2`, `color3`, `color8`), deriving missing companion tokens.
 priv fn parse_omarchy_colors_toml(text: str) -> CustomTheme {
     let out = CustomTheme {}
     let src = theme_strip_bom(text)
     let allowed = true
-    let has_selection = false
+    let elevated: Option<ThemeRgba> = .None
+    let muted: Option<ThemeRgba> = .None
+    let dark_fg: Option<ThemeRgba> = .None
+    let color8: Option<ThemeRgba> = .None
+    let sel: Option<ThemeRgba> = .None
+    let sel_bg: Option<ThemeRgba> = .None
+    let red: Option<ThemeRgba> = .None
+    let color1: Option<ThemeRgba> = .None
+    let green: Option<ThemeRgba> = .None
+    let color2: Option<ThemeRgba> = .None
+    let yellow: Option<ThemeRgba> = .None
+    let color3: Option<ThemeRgba> = .None
     for raw_line in src.lines() {
         let line = std.text.trim(theme_strip_comment(raw_line))
         if line.is_empty() { continue }
@@ -583,28 +604,37 @@ priv fn parse_omarchy_colors_toml(text: str) -> CustomTheme {
         match key {
             "mode" => if theme_parse_mode(val) is .Some(m) { out.appearance = .Some(m) }
             "background" => if theme_parse_color_val(val) is .Some(c) { out.set(ThemeSlot.Surface, c) }
+            "lighter_background" => if theme_parse_color_val(val) is .Some(c) { elevated = .Some(c) }
             "foreground" => if theme_parse_color_val(val) is .Some(c) { out.set(ThemeSlot.Text, c) }
+            "muted" => if theme_parse_color_val(val) is .Some(c) { muted = .Some(c) }
+            "dark_foreground" => if theme_parse_color_val(val) is .Some(c) { dark_fg = .Some(c) }
             "accent" => if theme_parse_color_val(val) is .Some(c) { out.set(ThemeSlot.Accent, c) }
-            "selection" => if theme_parse_color_val(val) is .Some(c) {
-                out.set(ThemeSlot.Selection, c)
-                has_selection = true
-            }
-            "selection_background" => if !has_selection && theme_parse_color_val(val) is .Some(c) {
-                out.set(ThemeSlot.Selection, c)
-            }
-            "color1" => if theme_parse_color_val(val) is .Some(c) { out.set(ThemeSlot.Danger, c) }
-            "color2" => if theme_parse_color_val(val) is .Some(c) { out.set(ThemeSlot.Success, c) }
-            "color3" => if theme_parse_color_val(val) is .Some(c) { out.set(ThemeSlot.Warning, c) }
-            "color8" => if theme_parse_color_val(val) is .Some(c) { out.set(ThemeSlot.TextMuted, c) }
+            "selection" => if theme_parse_color_val(val) is .Some(c) { sel = .Some(c) }
+            "selection_background" => if theme_parse_color_val(val) is .Some(c) { sel_bg = .Some(c) }
+            "red" => if theme_parse_color_val(val) is .Some(c) { red = .Some(c) }
+            "green" => if theme_parse_color_val(val) is .Some(c) { green = .Some(c) }
+            "yellow" => if theme_parse_color_val(val) is .Some(c) { yellow = .Some(c) }
+            "color1" => if theme_parse_color_val(val) is .Some(c) { color1 = .Some(c) }
+            "color2" => if theme_parse_color_val(val) is .Some(c) { color2 = .Some(c) }
+            "color3" => if theme_parse_color_val(val) is .Some(c) { color3 = .Some(c) }
+            "color8" => if theme_parse_color_val(val) is .Some(c) { color8 = .Some(c) }
             _ => ()
         }
     }
+    if elevated is .Some(c) { out.set(ThemeSlot.SurfaceElevated, c) }
+    if theme_first_color(sel, sel_bg) is .Some(c) { out.set(ThemeSlot.Selection, c) }
+    if theme_first_color(theme_first_color(muted, dark_fg), color8) is .Some(c) { out.set(ThemeSlot.TextMuted, c) }
+    if theme_first_color(red, color1) is .Some(c) { out.set(ThemeSlot.Danger, c) }
+    if theme_first_color(green, color2) is .Some(c) { out.set(ThemeSlot.Success, c) }
+    if theme_first_color(yellow, color3) is .Some(c) { out.set(ThemeSlot.Warning, c) }
     if out.get(ThemeSlot.Surface) is .Some(bg) && out.get(ThemeSlot.Text) is .Some(fg) {
-        let elev = theme_mix_rgba(bg, fg, 0.08)
-        out.set(ThemeSlot.SurfaceElevated, ThemeRgba { r: elev.r, g: elev.g, b: elev.b })
+        if out.get(ThemeSlot.SurfaceElevated) is .None {
+            let elev = theme_mix_rgba(bg, fg, 0.08)
+            out.set(ThemeSlot.SurfaceElevated, ThemeRgba { r: elev.r, g: elev.g, b: elev.b })
+        }
         if out.get(ThemeSlot.TextMuted) is .None {
-            let muted = theme_mix_rgba(bg, fg, 0.62)
-            out.set(ThemeSlot.TextMuted, ThemeRgba { r: muted.r, g: muted.g, b: muted.b })
+            let tm = theme_mix_rgba(bg, fg, 0.62)
+            out.set(ThemeSlot.TextMuted, ThemeRgba { r: tm.r, g: tm.g, b: tm.b })
         }
         out.set(ThemeSlot.Border, ThemeRgba { r: fg.r, g: fg.g, b: fg.b, a: 0x29, has_alpha: true })
     }
@@ -728,4 +758,21 @@ priv fn app_reload_custom_theme(mut st: LauncherState) needs { std.sys.Fs } {
         st.panel.custom_theme = next
         st.dirty = true
     }
+}
+
+/// Re-read `theme.toml` / Omarchy theme and push updated glass when the active custom theme changed.
+priv fn app_reload_custom_theme_live(mut st: LauncherState, host: HostHandle) -> bool needs { Panel, std.sys.Fs } {
+    let prev = st.panel.custom_theme
+    app_reload_custom_theme(mut st)
+    if st.panel.custom_theme != prev {
+        app_sync_glass(mut st, host)
+        true
+    } else {
+        false
+    }
+}
+
+/// Handle `HostMenuEvent.ThemeChanged` from the native watcher without restarting or hiding the panel.
+priv fn app_on_theme_changed(mut st: LauncherState, host: HostHandle) needs { Panel, std.sys.Fs } {
+    let _ = app_reload_custom_theme_live(mut st, host)
 }

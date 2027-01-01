@@ -5,8 +5,10 @@ Switchblade reads optional color overrides from `~/.config/switchblade/theme.tom
 dark, light, and Glass presets apply unchanged.
 
 Custom themes are ignored in `--demo` and headless runs. They are reloaded at
-launch, whenever user config reloads, and on each summon, without restarting the
-app or modifying `glass.tsv`.
+launch, whenever user config reloads, on each summon, on `switchblade ctl
+reload-theme`, and live on Linux via `inotify` as soon as `theme.toml` or the
+active Omarchy theme changes — without restarting or closing the panel, and
+without modifying `glass.tsv`.
 
 ## Example
 
@@ -55,22 +57,63 @@ hex values are ignored so a bad edit never breaks the UI.
 ## Omarchy on Linux
 
 On Linux, when `theme.toml` does not exist, Switchblade automatically checks the
-active Omarchy theme directory (no hook required):
+active Omarchy theme directory and watches it live via `inotify` (zero polling
+CPU, no hook required):
 
 1. `$XDG_STATE_HOME/omarchy/current/theme` (default `~/.local/state/omarchy/current/theme`)
 2. `$XDG_CONFIG_HOME/omarchy/current/theme` (default `~/.config/omarchy/current/theme`)
 
 In the first matching directory, it reads `switchblade.toml` (same format as
-`theme.toml`) if present, otherwise `colors.toml`. From `colors.toml`, it maps
-`mode`, `background`, `foreground`, `accent`, `selection` (or
-`selection_background`), and ANSI `color1`/`color2`/`color3`/`color8`, and
-derives `surface_elevated`, `border`, `accent_text`, and (when `color8` is
-absent) `text_muted`.
+`theme.toml`) if present, otherwise `colors.toml`. Both atomic directory swaps
+(`theme.generation` / `theme.name` / `current/theme` replacement), symlink swaps,
+and in-place edits trigger an immediate live palette and glass update even while
+the panel is visible.
 
-Precedence:
+### `colors.toml` token mapping
+
+Switchblade supports both current semantic Omarchy keys and legacy ANSI keys,
+with semantic keys taking precedence regardless of order:
+
+| Switchblade slot | `colors.toml` keys (in precedence order) | Fallback |
+| --- | --- | --- |
+| `appearance` | `mode` (`"dark"` / `"light"`) | Derived from `background` luminance |
+| `surface` | `background` | Active preset |
+| `surface_elevated` | `lighter_background` | `background` mixed 8% toward `foreground` |
+| `text` | `foreground` | Active preset |
+| `text_muted` | `muted`, `dark_foreground`, `color8` | `background` mixed 62% toward `foreground` |
+| `accent` | `accent` | Active preset |
+| `accent_text` | Derived for contrast against `accent` | — |
+| `selection` | `selection`, `selection_background` | Active preset |
+| `border` | Derived from `foreground` at 16% alpha | — |
+| `success` | `green`, `color2` | Active preset |
+| `warning` | `yellow`, `color3` | Active preset |
+| `danger` | `red`, `color1` | Active preset |
+
+### Precedence
 
 - **No `theme.toml`:** follows the active Omarchy theme automatically.
 - **Explicit `theme.toml`:** replaces Omarchy with your file. To keep the
   built-in Switchblade colors on Omarchy, write `follow_omarchy = false`.
 - **Layering:** add `follow_omarchy = true` in `theme.toml` to keep following
   Omarchy while overriding only the keys you list.
+
+### Zero-restart reload command and Omarchy `theme-set` hook
+
+You can trigger an immediate live theme reload in a running Switchblade daemon
+from scripts, templates, or hooks without restarting:
+
+```sh
+switchblade ctl reload-theme
+```
+
+If you also want Omarchy's `theme-set` hook pipeline to ping Switchblade
+directly (for example after generating a custom `switchblade.toml`), install the
+included hook script:
+
+```sh
+omarchy hook install theme-set packaging/linux/omarchy-theme-set.d/50-switchblade
+```
+
+Or copy `packaging/linux/omarchy-theme-set.d/50-switchblade` to
+`~/.config/omarchy/hooks/theme-set.d/50-switchblade` (`chmod +x`). The hook
+exits immediately without starting Switchblade if no daemon socket is present.

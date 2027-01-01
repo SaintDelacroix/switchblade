@@ -19,6 +19,7 @@
 
 #define WL_PATH_CAP             1024
 #define WL_DEBOUNCE_MS          300
+#define WL_THEME_DEBOUNCE_MS    60
 #define WL_MAX_FILE_WATCHES     2048
 #define WL_MAX_APP_SUB_WATCHES  128
 #define WL_WATCH_DEPTH          6      /* deepest directory watched; its children are depth 7 */
@@ -33,6 +34,8 @@ _Static_assert((WL_WD_MAP_CAP & (WL_WD_MAP_CAP - 1)) == 0 && WL_WD_MAP_CAP >= WL
 #define WL_EVICT_PATHS       256
 #define WL_APP_DIRS          GUI2_LINUX_MAX_APP_DIRS
 _Static_assert(WL_APP_DIRS <= 32, "app_anc_for is a 32-bit bitmask");
+#define WL_THEME_DIRS        5 /* switchblade config + state/current{,/theme} + cfg/current{,/theme} */
+_Static_assert(WL_THEME_DIRS <= 8, "theme_for/theme_anc_for are 8-bit bitmasks");
 #define WL_NEW_DIR_CHILDREN  256
 
 #define WL_CTL_STOP 1u
@@ -43,18 +46,27 @@ enum {
     WATCH_APP_ANCESTOR = 1,
     WATCH_FILE_DIR     = 2,
     WATCH_APP_SUBDIR   = 3,
+    WATCH_THEME_DIR    = 4,
+};
+
+enum {
+    WL_THEME_SWITCHBLADE_CFG = 0,
+    WL_THEME_OMARCHY_CURRENT = 1,
+    WL_THEME_OMARCHY_DIR     = 2,
 };
 
 typedef struct {
-    int      wd;          // <= 0 when free; Linux inotify wds are >= 1
+    int      wd;            // <= 0 when free; Linux inotify wds are >= 1
     int      kind;
     int      app_index;
-    uint32_t app_anc_for; // bitmask of app dirs waiting on this ancestor to appear
-    uint32_t mask;        // union of every role's inotify mask (one wd per inode)
-    int      depth;       // when free: 1-based index of next free slot (0 = end)
+    uint32_t app_anc_for;   // bitmask of app dirs waiting on this ancestor to appear
+    uint8_t  theme_for;     // bitmask of theme dirs directly watched on this inode
+    uint8_t  theme_anc_for; // bitmask of theme dirs waiting on this ancestor to appear
+    uint32_t mask;          // union of every role's inotify mask (one wd per inode)
+    int      depth;         // when free: 1-based index of next free slot (0 = end)
     dev_t    dev;
     ino_t    ino;
-    char    *path;        // heap-allocated (<= WL_PATH_CAP - 1 bytes), NULL when free
+    char    *path;          // heap-allocated (<= WL_PATH_CAP - 1 bytes), NULL when free
 } WatchEnt;
 
 typedef struct {
@@ -74,6 +86,13 @@ typedef struct {
     int       app_dir_count;
     int       app_wd[WL_APP_DIRS];
     int       app_anchor_wd[WL_APP_DIRS];
+
+    char      theme_dir[WL_THEME_DIRS][WL_PATH_CAP];
+    uint8_t   theme_kind[WL_THEME_DIRS];
+    int       theme_child[WL_THEME_DIRS];
+    int       theme_dir_count;
+    int       theme_wd[WL_THEME_DIRS];
+    int       theme_anchor_wd[WL_THEME_DIRS];
 
     WatchEnt *ents;
     int       ent_cap;
@@ -104,11 +123,15 @@ typedef struct {
     size_t    pending_len;
     bool      apps_dirty;
     bool      files_dirty;
+    bool      theme_dirty;
     bool      overflow_pending;
 } LinuxWatch;
 
 void sb_watch_app_dirs_init(LinuxWatch *w);
 void sb_watch_app_attach(LinuxWatch *w, int i);
+void sb_watch_theme_dirs_init(LinuxWatch *w);
+void sb_watch_theme_dirs_init_with_xdg(LinuxWatch *w, const char *xdg_state, const char *xdg_cfg);
+void sb_watch_theme_attach(LinuxWatch *w, int i);
 bool sb_watch_set_roots(LinuxWatch *w, const uint8_t *custom_root, uint64_t root_len);
 void sb_watch_free_roots(LinuxWatch *w);
 void sb_watch_walk_root(LinuxWatch *w);
