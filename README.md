@@ -4,7 +4,22 @@
 
 A small, sharp launcher for macOS, Windows and Linux, written in [Blood](https://github.com/anomalyco/blood). Press a key to open apps, find files, search your clipboard and get quick answers.
 
-[Try it in your browser](https://anoma.ly/switchblade/), no install needed.
+[Try it in your browser](https://anoma.ly/switchblade/), no install needed. · [Watch the 18-second tour](docs/tour.mp4)
+
+[![Switchblade demo: search for apps, open Actions, browse clipboard history, explore disk usage, check the weather and see upcoming events](docs/tour.webp)](https://anoma.ly/switchblade/)
+
+<details>
+<summary>View individual screenshots with sample data</summary>
+
+| [Search](site/assets/search.webp) | [Actions](site/assets/actions.webp) |
+| --- | --- |
+| ![Pinned apps and suggestions](site/assets/search.webp) | ![Actions for Notes](site/assets/actions.webp) |
+| [Clipboard](site/assets/clipboard.webp) | [Storage](site/assets/storage.webp) |
+| ![Clipboard history with a code preview](site/assets/clipboard.webp) | ![Disk usage by folder](site/assets/storage.webp) |
+| [Weather](site/assets/weather.webp) | [Schedule](site/assets/schedule.webp) |
+| ![San Francisco forecast](site/assets/weather.webp) | ![Upcoming events and meeting links](site/assets/schedule.webp) |
+
+</details>
 
 ## Download
 
