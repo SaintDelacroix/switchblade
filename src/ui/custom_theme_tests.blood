@@ -621,3 +621,148 @@ test "Glass Studio read-back preserves unthemed glass colors and opacities while
         }
     }
 }
+
+test "parse_omarchy_colors_toml maps current semantic keys with order-independent precedence over ANSI" {
+    // Current Omarchy dark theme layout (semantic keys only, no color1..color8).
+    let peach = """
+    mode = "dark"
+    accent = "#fab387"
+    selection = "#45475a"
+    muted = "#585b70"
+    background = "#1e1e2e"
+    lighter_background = "#313244"
+    foreground = "#cdd6f4"
+    dark_foreground = "#6c7086"
+    red = "#f38ba8"
+    yellow = "#f9e2af"
+    green = "#a6e3a1"
+    """
+    let ct = parse_omarchy_colors_toml(peach)
+    assert ct.appearance == .Some(Theme.Dark)
+    assert ct.get(ThemeSlot.Surface) == .Some(ThemeRgba { r: 0x1e, g: 0x1e, b: 0x2e })
+    assert ct.get(ThemeSlot.SurfaceElevated) == .Some(ThemeRgba { r: 0x31, g: 0x32, b: 0x44 })
+    assert ct.get(ThemeSlot.Text) == .Some(ThemeRgba { r: 0xcd, g: 0xd6, b: 0xf4 })
+    assert ct.get(ThemeSlot.TextMuted) == .Some(ThemeRgba { r: 0x58, g: 0x5b, b: 0x70 })
+    assert ct.get(ThemeSlot.Accent) == .Some(ThemeRgba { r: 0xfa, g: 0xb3, b: 0x87 })
+    assert ct.get(ThemeSlot.Selection) == .Some(ThemeRgba { r: 0x45, g: 0x47, b: 0x5a })
+    assert ct.get(ThemeSlot.Danger) == .Some(ThemeRgba { r: 0xf3, g: 0x8b, b: 0xa8 })
+    assert ct.get(ThemeSlot.Success) == .Some(ThemeRgba { r: 0xa6, g: 0xe3, b: 0xa1 })
+    assert ct.get(ThemeSlot.Warning) == .Some(ThemeRgba { r: 0xf9, g: 0xe2, b: 0xaf })
+
+    // Hybrid theme: semantic keys win over ANSI even when ANSI keys appear later in the file.
+    let hybrid = """
+    background = "#1b1b1b"
+    foreground = "#efebdc"
+    dark_foreground = "#c0af7f"
+    red = "#f44336"
+    green = "#40a02b"
+    yellow = "#df8e1d"
+    selection = "#323232"
+    selection_background = "#e75a50"
+    color1 = "#110000"
+    color2 = "#001100"
+    color3 = "#111100"
+    color8 = "#817f68"
+    """
+    let h = parse_omarchy_colors_toml(hybrid)
+    assert h.get(ThemeSlot.TextMuted) == .Some(ThemeRgba { r: 0xc0, g: 0xaf, b: 0x7f })
+    assert h.get(ThemeSlot.Danger) == .Some(ThemeRgba { r: 0xf4, g: 0x43, b: 0x36 })
+    assert h.get(ThemeSlot.Success) == .Some(ThemeRgba { r: 0x40, g: 0xa0, b: 0x2b })
+    assert h.get(ThemeSlot.Warning) == .Some(ThemeRgba { r: 0xdf, g: 0x8e, b: 0x1d })
+    assert h.get(ThemeSlot.Selection) == .Some(ThemeRgba { r: 0x32, g: 0x32, b: 0x32 })
+
+    // Light Omarchy theme uses lighter_background directly and sets light polarity.
+    let latte = """
+    mode = "light"
+    background = "#eff1f5"
+    lighter_background = "#dce0e8"
+    foreground = "#4c4f69"
+    muted = "#acb0be"
+    accent = "#1e66f5"
+    selection = "#ccd0da"
+    red = "#d20f39"
+    green = "#40a02b"
+    yellow = "#df8e1d"
+    """
+    let l = parse_omarchy_colors_toml(latte)
+    assert l.appearance == .Some(Theme.Light)
+    assert l.get(ThemeSlot.SurfaceElevated) == .Some(ThemeRgba { r: 0xdc, g: 0xe0, b: 0xe8 })
+    assert l.get(ThemeSlot.TextMuted) == .Some(ThemeRgba { r: 0xac, g: 0xb0, b: 0xbe })
+}
+
+test "HostMenuEvent.ThemeChanged and ctl reload-theme update live theme and glass without hiding" {
+    assert host_menu_event(ui.HostEvent { a: MENU_THEME_CHANGED, ..host_event_zero() }) == HostMenuEvent.ThemeChanged
+    assert control_parse_op("reload_theme") == ControlOp.ReloadTheme
+    assert control_parse_op("reload-theme") == ControlOp.ReloadTheme
+    assert cli_is_subcommand_word("reload-theme")
+
+    provide { std.sys.Host, Arena } {
+        provide { AppTest, GlassSyncLogStore() } {
+            provide { GlassSyncSpyPanel } {
+                let tmp = std.r#test.TempDir.with_prefix("sb-theme-live")?
+                let root = tmp.path().clone()
+                let store_home = resolve_store_home(root, "$root/sb")
+                let omarchy_colors = "$root/.local/state/omarchy/current/theme/colors.toml"
+                let host = HostHandle { raw: 0 }
+                let vs = LauncherViewState.new()
+
+                assert ct_write_text(omarchy_colors, "mode = \"dark\"\nbackground = \"#1e1e2e\"\nlighter_background = \"#313244\"\nforeground = \"#cdd6f4\"\naccent = \"#fab387\"\n")
+
+                let st = test_launcher(ViewMode.Root, false)
+                st.platform = Platform.Linux
+                st.home = store_home.clone()
+                st.rt.user_home = root.clone()
+                st.visible = true
+                st.dirty = false
+
+                // Native watcher ThemeChanged event reloads palette and syncs glass while visible.
+                app_handle_menu(mut st, mut vs, host, ui.HostEvent { kind: 9, a: MENU_THEME_CHANGED, ..host_event_zero() }, 100)
+                assert st.visible && st.dirty
+                assert st.panel.custom_theme.get(ThemeSlot.Surface) == .Some(ThemeRgba { r: 0x1e, g: 0x1e, b: 0x2e })
+                assert st.panel.custom_theme.get(ThemeSlot.SurfaceElevated) == .Some(ThemeRgba { r: 0x31, g: 0x32, b: 0x44 })
+                let c1 = GlassSyncLog.take()
+                assert c1.len() == 1 && c1[0].fill_r == 0x1e && c1[0].fill_g == 0x1e && c1[0].fill_b == 0x2e
+
+                // Repeated ThemeChanged with unchanged files does not dirty or re-sync glass.
+                st.dirty = false
+                app_handle_menu(mut st, mut vs, host, ui.HostEvent { kind: 9, a: MENU_THEME_CHANGED, ..host_event_zero() }, 200)
+                assert !st.dirty && GlassSyncLog.take().len() == 0
+
+                // Switching Omarchy theme and calling ctl reload-theme updates live without hiding.
+                assert ct_write_text(omarchy_colors, "mode = \"light\"\nbackground = \"#eff1f5\"\nlighter_background = \"#dce0e8\"\nforeground = \"#4c4f69\"\naccent = \"#1e66f5\"\n")
+                let r1 = ctl_dispatch_live(mut st, mut vs, host, ctl_op_req_json("reload_theme"), 300)
+                assert ctl_response_is_ok(r1)
+                let d1 = json_get(json_parse(r1) ?? std.json.Value.Null, "data") ?? std.json.Value.Null
+                assert json_bool(d1, "reloaded", false) && json_bool(d1, "changed", false) && json_bool(d1, "active", false)
+                assert json_str(d1, "mode") == "light"
+                assert st.visible && st.dirty
+                let c2 = GlassSyncLog.take()
+                assert c2.len() == 1 && c2[0].fill_r == 0xef && c2[0].fill_g == 0xf1 && c2[0].fill_b == 0xf5
+
+                // Second ctl reload-theme reports changed: false and skips glass sync.
+                let r2 = ctl_dispatch_live(mut st, mut vs, host, ctl_op_req_json("reload-theme"), 400)
+                assert ctl_response_is_ok(r2)
+                let d2 = json_get(json_parse(r2) ?? std.json.Value.Null, "data") ?? std.json.Value.Null
+                assert json_bool(d2, "reloaded", false) && !json_bool(d2, "changed", true) && json_bool(d2, "active", false)
+                assert GlassSyncLog.take().len() == 0
+
+                // Demo mode stays strictly isolated from real user / Omarchy theme files.
+                let demo_st = test_launcher(ViewMode.Root, true)
+                demo_st.platform = Platform.Linux
+                demo_st.home = store_home.clone()
+                demo_st.rt.user_home = root.clone()
+                let rd = ctl_dispatch_live(mut demo_st, mut vs, host, ctl_op_req_json("reload_theme"), 500)
+                assert ctl_response_is_ok(rd)
+                let dd = json_get(json_parse(rd) ?? std.json.Value.Null, "data") ?? std.json.Value.Null
+                assert !json_bool(dd, "changed", true) && !json_bool(dd, "active", true)
+                assert !demo_st.panel.custom_theme.has_any()
+
+                // Offline reload-theme returns a clear error when Switchblade is not running.
+                let roff = ctl_dispatch_offline(store_home, ctl_op_req_json("reload_theme"))
+                assert !ctl_response_is_ok(roff)
+
+                tmp.close()?
+            }
+        }
+    }
+}

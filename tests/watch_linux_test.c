@@ -19,6 +19,7 @@
 static const char *g_stub_apps_tsv = "";
 static uint64_t g_stub_last_apps_cap = 0u;
 static int g_stub_notify_apps = 0;
+static atomic_int g_stub_notify_theme = 0;
 static int g_stub_evict_calls = 0;
 static int g_stub_evict_all = 0;
 static char g_stub_last_evict[WL_PATH_CAP];
@@ -29,7 +30,9 @@ int gui2_linux_collect_app_dirs(const char *home, bool include_missing,
     return 0;
 }
 void gui2_linux_shell_post_menu(uint64_t host, int32_t a, int32_t b) {
-    (void)host; (void)b; if (a == GUI2_MENU_APPS_READY) g_stub_notify_apps++;
+    (void)host; (void)b;
+    if (a == GUI2_MENU_APPS_READY) g_stub_notify_apps++;
+    else if (a == GUI2_MENU_THEME_CHANGED) atomic_fetch_add(&g_stub_notify_theme, 1);
 }
 bool gui2_linux_shell_is_headless(uint64_t host) {
     (void)host;
@@ -773,6 +776,7 @@ static void test_watch_app_symlinked_ancestors(void) {
 }
 
 #include "watch_linux_perf_test_cases.h"
+#include "watch_linux_theme_test_cases.h"
 
 int main(void) {
     test_wd_map_churn_and_collisions();
@@ -787,6 +791,7 @@ int main(void) {
     test_slot_freelist_and_dtype_walk();
     test_lazy_buffers_and_evict_lifecycle();
     test_apps_scan_capacity_and_drain();
+    test_watch_theme_live_reload();
     printf("watch_linux_test: ok\n");
     return 0;
 }

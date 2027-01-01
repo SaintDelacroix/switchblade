@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Omarchy theme-set hook for Switchblade.
+# Install with:
+#   omarchy hook install theme-set packaging/linux/omarchy-theme-set.d/50-switchblade
+# Or copy to ~/.config/omarchy/hooks/theme-set.d/50-switchblade (chmod +x).
+# Only pings a running Switchblade daemon to reload the active theme live; no restart.
+set -u
+
+command -v switchblade >/dev/null 2>&1 || exit 0
+
+if [[ -n ${SWITCHBLADE_CONTROL_SOCK:-} ]]; then
+  SOCK="$SWITCHBLADE_CONTROL_SOCK"
+elif [[ -n ${SWITCHBLADE_HOME:-} ]]; then
+  SOCK="${SWITCHBLADE_HOME%/}/control.sock"
+else
+  SOCK="${HOME}/.local/share/switchblade/control.sock"
+fi
+
+if [[ -S $SOCK ]]; then
+  switchblade ctl --socket "$SOCK" reload-theme >/dev/null 2>&1 || true
+fi

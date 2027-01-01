@@ -295,7 +295,7 @@ test "switchblade_abi.h mirrors every Menu, Tick and thread kind the host names"
             AbiCode { name: "SWITCHBLADE_MENU_HTTP_READY", code: MENU_HTTP_READY },
             AbiCode { name: "SWITCHBLADE_MENU_FILES_DROPPED", code: MENU_FILES_DROPPED },
             AbiCode { name: "SWITCHBLADE_MENU_SCREEN_CAPTURE_READY", code: MENU_SCREEN_CAPTURE_READY },
-            AbiCode { name: "SWITCHBLADE_MENU_TRANSLATE_READY", code: MENU_TRANSLATE_READY },
+            AbiCode { name: "SWITCHBLADE_MENU_TRANSLATE_READY", code: MENU_TRANSLATE_READY }, AbiCode { name: "SWITCHBLADE_MENU_THEME_CHANGED", code: MENU_THEME_CHANGED },
             AbiCode { name: "SWITCHBLADE_MENU_CONTACTS_READY", code: MENU_CONTACTS_READY },
             AbiCode { name: "SWITCHBLADE_MENU_APPEARANCE_CHANGED", code: MENU_APPEARANCE_CHANGED },
             AbiCode { name: "SWITCHBLADE_MENU_AUDIO_READY", code: MENU_AUDIO_READY },

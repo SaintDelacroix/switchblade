@@ -139,9 +139,13 @@ static void *watch_thread(void *arg) {
 
     // Watches land on the thread so switchblade_mac_watch_start returns immediately on the main thread.
     for (int i = 0; i < w->app_dir_count; i++) sb_watch_app_attach(w, i);
+    for (int i = 0; i < w->theme_dir_count; i++) sb_watch_theme_attach(w, i);
     sb_watch_walk_root(w);
     for (int i = 0; i < w->app_dir_count; i++) {
         if (w->app_wd[i] < 0) sb_watch_app_attach(w, i);
+    }
+    for (int i = 0; i < w->theme_dir_count; i++) {
+        if (w->theme_wd[i] < 0) sb_watch_theme_attach(w, i);
     }
 
     struct pollfd fds[2];
@@ -154,12 +158,16 @@ static void *watch_thread(void *arg) {
 
     bool dirty = false;
     uint64_t deadline = 0;
+    bool theme_armed = false;
+    uint64_t theme_deadline = 0;
 
     for (;;) {
         int timeout = -1;
-        if (dirty) {
+        if (dirty || theme_armed) {
             uint64_t now = mono_ms();
-            timeout = (deadline > now) ? (int)(deadline - now) : 0;
+            uint64_t next_dl = dirty ? deadline : theme_deadline;
+            if (dirty && theme_armed && (int64_t)(theme_deadline - next_dl) < 0) next_dl = theme_deadline;
+            timeout = ((int64_t)(next_dl - now) > 0) ? (int)(next_dl - now) : 0;
         }
         int pr = poll(fds, 2, timeout);
         if (pr < 0) {
@@ -182,10 +190,20 @@ static void *watch_thread(void *arg) {
         if (fds[0].revents & POLLIN) {
             sb_watch_read_events(w);
             fds[0].revents = 0;
+            uint64_t now = mono_ms();
             if (w->apps_dirty || w->files_dirty) {
                 dirty = true;
-                deadline = mono_ms() + WL_DEBOUNCE_MS;
+                deadline = now + WL_DEBOUNCE_MS;
             }
+            if (w->theme_dirty) {
+                theme_armed = true;
+                theme_deadline = now + WL_THEME_DEBOUNCE_MS;
+            }
+        }
+        if (theme_armed && (int64_t)(mono_ms() - theme_deadline) >= 0) {
+            w->theme_dirty = false;
+            theme_armed = false;
+            gui2_linux_shell_post_menu(w->host, GUI2_MENU_THEME_CHANGED, 0);
         }
         if (dirty && (int64_t)(mono_ms() - deadline) >= 0) {
             if (w->apps_dirty) {
@@ -307,6 +325,7 @@ uint64_t switchblade_mac_watch_start(
     }
     for (int i = 0; i < WL_WD_MAP_CAP; i++) w->wd_map[i] = -1;
     sb_watch_app_dirs_init(w);
+    sb_watch_theme_dirs_init(w);
 
     w->ino_fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
     if (w->ino_fd < 0) {

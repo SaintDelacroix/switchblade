@@ -185,6 +185,8 @@ _Static_assert(offsetof(ConfettiUniforms, field_dv) == 76, "ConfettiUniforms.fie
 #define SWITCHBLADE_MENU_SCREEN_CAPTURE_READY 416
 // Async offline Apple Translation finished; read via switchblade_mac_translate_read.
 #define SWITCHBLADE_MENU_TRANSLATE_READY 417
+// User theme.toml or active desktop theme changed on disk; reload live without restarting.
+#define SWITCHBLADE_MENU_THEME_CHANGED 418
 
 // HostEvent.a codes on a Tick event (SWITCHBLADE_EV_TICK == 1u).
 #define SWITCHBLADE_TICK_CAMERA_FRAME 2

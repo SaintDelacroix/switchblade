@@ -759,6 +759,7 @@ priv fn app_handle_menu(mut st: LauncherState, mut vs: LauncherViewState, host: 
         HostMenuEvent.RunningAppsChanged => app_on_running_apps_changed(mut st, mut vs, host)
         HostMenuEvent.AppsReady => app_on_apps_ready(mut st, mut vs, host, now_ns)
         HostMenuEvent.FilesChanged => app_on_files_changed(mut st, mut vs, host)
+        HostMenuEvent.ThemeChanged => app_on_theme_changed(mut st, host)
         HostMenuEvent.ContextReady => {
             let raw = host_ax_read_context(host)
             app_apply_context_ready(mut st, mut vs, host, raw, now_ns)
