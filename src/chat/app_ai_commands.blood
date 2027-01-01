@@ -40,8 +40,9 @@ priv fn app_ai_launch(mut st: LauncherState, mut vs: LauncherViewState, host: Ho
     st.live.plugin.pending_launch = .None
     let hidden = st.is_live() && !st.visible
     let need_target = st.platform.is_windows() && ai_run_mode(cmd.mode) is AiRunMode.Paste
+    let linux_missing_sel = st.platform.is_linux() && std.text.trim(app_script_selection(st)).len() == 0
     let capture = (hidden && need_target) ||
-        (st.is_live() && (hidden || st.platform.is_macos()) && ai_cmd_wants_selection(cmd))
+        (st.is_live() && (hidden || st.platform.is_macos() || linux_missing_sel) && ai_cmd_wants_selection(cmd))
     if capture {
         app_ai_cancel_paste(mut st, host)
         let seq = host_ai_capture_selection(host)
@@ -274,7 +275,8 @@ priv fn app_ai_paste_result(mut st: LauncherState, host: HostHandle, now_ns: u64
         app_set_toast(mut st, "No answer to paste", now_ns)
         return ()
     }
-    let txt = ai_clean_answer(ChatState.last_assistant_text(st.chat), st.chat.ctx.selected_text)
+    let raw_txt = ai_clean_answer(ChatState.last_assistant_text(st.chat), st.chat.ctx.selected_text)
+    let txt = ai_preserve_edges(raw_txt, st.chat.ctx.selected_text)
     if txt.len() == 0 {
         app_set_toast(mut st, "No answer to paste", now_ns)
     } else {
@@ -320,7 +322,8 @@ priv fn app_ai_apply_wire(mut st: LauncherState, host: HostHandle, evs: Vec<OcEv
     let _ = ChatState.apply_batch(mut st.live.ai.paste_chat, evs, now_ns)
     let phase = st.live.ai.paste_chat.phase
     if phase == ChatPhase.Complete {
-        let txt = ai_clean_answer(ChatState.last_assistant_text(st.live.ai.paste_chat), st.live.ai.paste_chat.ctx.selected_text)
+        let cleaned = ai_clean_answer(ChatState.last_assistant_text(st.live.ai.paste_chat), st.live.ai.paste_chat.ctx.selected_text)
+        let txt = ai_preserve_edges(cleaned, st.live.ai.paste_chat.ctx.selected_text)
         if txt.len() == 0 {
             app_ai_end_paste(mut st, host)
             app_ai_notify(mut st, host, "No answer from OpenCode", AI_TOAST_ERR_MS, now_ns)

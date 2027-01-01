@@ -411,9 +411,39 @@ test "Linux selection capture tracks generation without hiding a visible panel" 
             assert st.live.ai.awaiting is .Some && st.live.ai.seq == 0
             app_ai_on_context(mut st, mut vs, host, ContextAttachment.parse_wire("1\t0\tFirefox\tfirefox\t\t\t0\t9\n"), 140)
             assert st.live.ai.awaiting is .Some && st.live.ai.seq == 0
-            app_ai_on_context(mut st, mut vs, host, ContextAttachment.parse_wire("2\t0\tFirefox\tfirefox\t\t\t5\t9\nhello"), 160)
+            app_ai_on_context(mut st, mut vs, host, ContextAttachment.parse_wire("2\t1234\tFirefox\tfirefox\tPR #747 — GitHub\t\t5\t9\nhello"), 160)
             assert st.live.ai.awaiting is .None && st.live.ai.seq == 1
             assert st.live.ai.paste_chat.ctx.selected_text == "hello"
+        }
+    }
+}
+
+test "Linux visible AI launch captures fresh when context_sel is still empty, and preserves boundary whitespace" {
+    assert ai_preserve_edges("fixed", "  teh  ") == "  fixed  "
+    assert ai_preserve_edges("fixed", "\tteh\n") == "\tfixed\n"
+    assert ai_preserve_edges("fixed", "teh") == "fixed"
+    assert ai_preserve_edges("fixed", "") == "fixed"
+    assert ai_preserve_edges("fixed", "   ") == "fixed"
+    assert ai_preserve_edges("", "  teh  ") == ""
+
+    let ctx = ContextAttachment.parse_wire("2\t4242\tFirefox\tfirefox\tPR #747 — GitHub\t\t5\t12\nhello")
+    assert ctx.status is AxStatus.Ready && ctx.app_name == "Firefox" && ctx.window_title == "PR #747 — GitHub"
+    assert ContextAttachment.build_prompt(ctx, "Explain").starts_with("<context app=\"Firefox\" window=\"PR #747 — GitHub\">\nhello\n</context>")
+
+    provide { std.sys.Host, AppTest } {
+        provide { Input.Stub(InputStubConfig { capture_seq: 17 }) } {
+            let st = test_launcher(ViewMode.Root, false)
+            st.platform = Platform.Linux
+            st.visible = true
+            st.catalog.exts = ExtRegistry.demo()
+            st.input.context_sel = ""
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let cmd = ExtRegistry.find_uri(st.catalog.exts, "ext:ai/fix-spelling-grammar") ?? return ()
+            app_ai_launch(mut st, mut vs, host, cmd, "", 100)
+            assert st.visible && st.live.ai.awaiting is .Some
+            let pending = st.live.ai.awaiting ?? return ()
+            assert pending.capture_seq == 17
         }
     }
 }

@@ -724,7 +724,7 @@ uint64_t switchblade_mac_camera_request_permission(uint64_t h) { (void)h; return
 uint64_t switchblade_mac_open_camera_settings(void) { return 0; }
 uint64_t switchblade_mac_ax_read_context(uint64_t host, uint8_t *buf, uint64_t cap);
 uint64_t switchblade_mac_ai_capture_selection(uint64_t host);
-uint64_t switchblade_mac_ai_toast(uint64_t h, const uint8_t *t, uint64_t tl, uint64_t ttl) { (void)h;(void)t;(void)tl;(void)ttl; return 0; }
+uint64_t switchblade_mac_ai_toast(uint64_t host, const uint8_t *text, uint64_t text_len, uint64_t ttl_ms);
 uint64_t switchblade_mac_ai_pin_target(uint64_t host);
 uint64_t switchblade_mac_ai_paste_back(uint64_t host, const uint8_t *text, uint64_t text_len);
 uint64_t switchblade_mac_emoji_semantic_init(uint64_t h, const uint8_t *t, uint64_t tl) { (void)h;(void)t;(void)tl; return 0; }

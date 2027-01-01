@@ -186,6 +186,35 @@ test "macOS Translate custom hotkey captures selection while hidden before summo
     } }
 }
 
+test "Linux Translate custom hotkey captures selection before summoning and keeps visible panel open" {
+    provide { std.sys.Host, ClipboardSimStore, AppTest } { provide { Clipboard.Sim, Input.Stub(InputStubConfig { capture_seq: 19 }) } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Root, false)
+        st.platform = Platform.Linux
+        st.visible = false
+        st.catalog.cmds = builtin_commands()
+        st.input.context_sel = "stale"
+        OverrideStore.set_hotkey(mut st.overrides, "cmd:translate", 17, MOD_CMD | MOD_CTRL, "⌃⌘T")
+        assert ClipboardSimControl.record_write("text", "Old clipboard", false, "", "")
+
+        // Hidden Linux hotkey waits for capture generation 19 before summoning Translate.
+        app_run_custom_hotkey(mut st, mut vs, host, 0, 100)
+        assert !st.visible && st.live.translator.pending_open_seq == 19
+        app_apply_context_ready(mut st, mut vs, host, tr_ctx_wire_seq(2, 19, "Hallo Welt"), 150)
+        assert st.visible && st.mode is ViewMode.Translate && st.query == "Hallo Welt"
+        assert st.live.translator.awaiting_submit && !st.live.translator.awaiting_context
+
+        // From visible Root on Linux with empty selection, hotkey awaits capture without hiding the panel.
+        app_enter_mode(mut st, mut vs, host, ViewMode.Root)
+        st.input.context_sel = ""
+        app_run_custom_hotkey(mut st, mut vs, host, 0, 200)
+        assert st.visible && st.live.translator.pending_open_seq == 19
+        app_apply_context_ready(mut st, mut vs, host, tr_ctx_wire_seq(2, 19, "Bonjour"), 250)
+        assert st.visible && st.mode is ViewMode.Translate && st.query == "Bonjour"
+    } }
+}
+
 test "re-selecting Detect Language preserves the detected source language for Swap (#1752)" {
     provide { std.sys.Host, HttpSimStore, AppTest } { provide { Http.Sim, Clipboard.None, Windows.None, Apps.None } {
         let host = HostHandle { raw: 1 }

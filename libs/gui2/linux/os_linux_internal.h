@@ -58,8 +58,10 @@ uint32_t os_lin_proc_cpu_x10(uint64_t pid, uint64_t now_ns);
 typedef struct {
     char     app_id[128];
     char     app_name[128];
-    uint64_t pid;       // > 0 when reported (X11 _NET_WM_PID, Hyprland, sway)
-    uint64_t window_id; // != 0 when reported (X11 Window, Hyprland address, sway node id)
+    char     window_title[256];
+    uint64_t pid;             // > 0 when reported (X11 _NET_WM_PID, Hyprland, sway)
+    uint64_t window_id;       // != 0 when reported (X11 Window, Hyprland address, sway node id)
+    bool     is_terminal_tag; // true when compositor tags mark the window as a terminal (e.g. Hyprland)
 } OsLinActiveTarget;
 
 bool     os_lin_active_app(char *id_out, size_t id_sz, char *name_out, size_t name_sz);

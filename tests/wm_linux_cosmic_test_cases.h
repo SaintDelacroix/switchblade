@@ -489,6 +489,32 @@ static void test_cosmic_active_app(void) {
     setenv("WAYLAND_DISPLAY", "wl-missing", 1);
     assert(!os_lin_active_app(id, sizeof(id), name, sizeof(name)));
 
+    // 13. Hyprland j/activewindow extracts window_title, pid, address, and terminal* tags.
+    {
+        FakeHypr fh;
+        fake_hypr_start(&fh, "active-meta");
+        const char *j_term = "{\"address\":\"0x55a01234\",\"class\":\"com.example.tui\",\"initialClass\":\"com.example.tui\",\"title\":\"lazygit — repo\",\"pid\":7788,\"tags\":[\"floating\",\"terminal*\"]}";
+        const char *j_norm = "{\"address\":\"0x55a09999\",\"class\":\"Firefox\",\"initialClass\":\"firefox\",\"title\":\"PR #747 — GitHub\",\"pid\":8899,\"tags\":[\"browser\"]}";
+        pthread_mutex_lock(&fh.mu);
+        fh.replies[0] = j_term; fh.reply_lens[0] = strlen(j_term);
+        fh.replies[1] = j_norm; fh.reply_lens[1] = strlen(j_norm);
+        fh.reply_count = 2;
+        pthread_mutex_unlock(&fh.mu);
+
+        OsLinActiveTarget act;
+        assert(os_lin_active_target(&act));
+        assert(strcmp(act.app_id, "com.example.tui") == 0);
+        assert(strcmp(act.window_title, "lazygit \xE2\x80\x94 repo") == 0);
+        assert(act.pid == 7788u && act.window_id == 0x55a01234u && act.is_terminal_tag);
+
+        assert(os_lin_active_target(&act));
+        assert(strcmp(act.app_id, "firefox") == 0 && strcmp(act.app_name, "Firefox") == 0);
+        assert(strcmp(act.window_title, "PR #747 \xE2\x80\x94 GitHub") == 0);
+        assert(act.pid == 8899u && act.window_id == 0x55a09999u && !act.is_terminal_tag);
+
+        fake_hypr_stop(&fh);
+    }
+
     unsetenv("XDG_CURRENT_DESKTOP");
     unsetenv("WAYLAND_DISPLAY");
     unsetenv("XDG_RUNTIME_DIR");

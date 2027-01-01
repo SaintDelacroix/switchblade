@@ -9,6 +9,9 @@
 // types or password-manager concealment markers.
 #pragma once
 
+#include "os_linux_sel_wl.h"
+#include "os_linux_atspi_sel.h"
+
 // Matches macOS SWITCHBLADE_AX_SEL_CAP (16 KiB) and fits inside HostReadOp.AxReadContext (20 KiB).
 #ifndef OS_LIN_SEL_MAX_BYTES
 #define OS_LIN_SEL_MAX_BYTES 16384u
@@ -31,20 +34,25 @@ enum {
 };
 
 typedef struct {
-    uint64_t host;
-    uint64_t seq;
-    uint8_t  status;
-    char     app_id[128];
-    char     app_name[128];
-    uint64_t pid;
-    uint64_t window_id;
-    size_t   sel_len;
-    uint8_t  sel[OS_LIN_SEL_MAX_BYTES + 1u];
+    uint64_t        host;
+    uint64_t        seq;
+    uint8_t         status;
+    char            app_id[128];
+    char            app_name[128];
+    char            window_title[256];
+    uint64_t        pid;
+    uint64_t        window_id;
+    bool            is_terminal_tag;
+    size_t          sel_len;
+    uint8_t         sel[OS_LIN_SEL_MAX_BYTES + 1u];
+    OsLinAtspiPlace atspi_place;
 } OsLinSelSnap;
 
 typedef struct {
-    uint64_t host;
-    uint64_t seq;
+    uint64_t          host;
+    uint64_t          seq;
+    bool              has_pre_act;
+    OsLinActiveTarget pre_act;
 } OsLinSelJob;
 
 static pthread_mutex_t g_sel_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -70,12 +78,16 @@ static bool os_lin_sel_is_password_manager(const char *app_id) {
         "org.gnome.world.secrets",
         "seahorse", "org.gnome.seahorse.application",
         "kwalletmanager", "kwalletmanager5", "org.kde.kwalletmanager", "org.kde.kwalletmanager5",
+        "gcr-prompter", "pinentry", "pinentry-gtk", "pinentry-gtk-2", "pinentry-qt",
+        "pinentry-gnome3", "pinentry-curses", "pinentry-tty",
+        "hyprpolkitagent", "polkit-gnome-authentication-agent-1", "polkit-kde-authentication-agent-1",
     };
     static const char *const kPrefix[] = {
         "com.1password.", "com.agilebits.", "com.bitwarden.", "org.keepassxc.",
         "anomaly.deadbolt.", "com.anomaly.deadbolt.", "com.kitlangton.deadbolt.", "ly.anoma.deadbolt.",
         "me.proton.pass.", "in.sinew.enpass.", "com.dashlane.", "com.lastpass.",
         "com.keepersecurity.", "com.nordpass.", "com.nordsec.nordpass.", "pw.buttercup.",
+        "pinentry-",
     };
     for (size_t i = 0; i < sizeof(kExact) / sizeof(kExact[0]); i++) {
         size_t n = strlen(kExact[i]);
@@ -85,6 +97,13 @@ static bool os_lin_sel_is_password_manager(const char *app_id) {
         size_t n = strlen(kPrefix[i]);
         if (len >= n && strncasecmp(app_id, kPrefix[i], n) == 0) return true;
     }
+    // Also guard polkit agents and *secrets apps (e.g. org.gnome.World.Secrets).
+    char low[128];
+    size_t copy_n = len < sizeof(low) - 1u ? len : sizeof(low) - 1u;
+    for (size_t i = 0; i < copy_n; i++) low[i] = (char)tolower((unsigned char)app_id[i]);
+    low[copy_n] = '\0';
+    if (strstr(low, "polkit") != NULL) return true;
+    if (copy_n >= 7u && strcmp(low + copy_n - 7u, "secrets") == 0) return true;
     return false;
 }
 
@@ -164,31 +183,79 @@ static bool os_lin_sel_inspect_primary(ClipBackend be, ClipTypesSnap *out, bool 
     return out->valid;
 }
 
-static void os_lin_sel_read_primary(OsLinSelSnap *snap) {
+static void os_lin_sel_decode_payload(OsLinSelSnap *snap, const char *mime,
+                                      const uint8_t *raw, size_t got) {
+    if (got == 0u) return;
+    if (strcmp(mime, "STRING") == 0) {
+        if (memchr(raw, 0, got) != NULL) {
+            snap->status = OS_LIN_AX_INCOMPLETE;
+            return;
+        }
+        bool conv_trunc = false;
+        size_t n = clip_latin1_to_utf8(raw, got, snap->sel, (size_t)OS_LIN_SEL_MAX_BYTES, &conv_trunc);
+        if (conv_trunc) {
+            explicit_bzero(snap->sel, sizeof(snap->sel));
+            snap->status = OS_LIN_AX_TOO_LARGE;
+        } else if (n > 0u && os_lin_sel_has_visible_text(snap->sel, n)) {
+            snap->sel[n] = '\0';
+            snap->sel_len = n;
+            snap->status = OS_LIN_AX_READY;
+        } else {
+            explicit_bzero(snap->sel, sizeof(snap->sel));
+            snap->status = OS_LIN_AX_EMPTY;
+        }
+    } else if (!os_lin_sel_utf8_valid(raw, got)) {
+        snap->status = OS_LIN_AX_INCOMPLETE;
+    } else if (!os_lin_sel_has_visible_text(raw, got)) {
+        snap->status = OS_LIN_AX_EMPTY;
+    } else {
+        memcpy(snap->sel, raw, got);
+        snap->sel[got] = '\0';
+        snap->sel_len = got;
+        snap->status = OS_LIN_AX_READY;
+    }
+}
+
+static void os_lin_sel_read_primary(OsLinSelSnap *snap, bool has_pre_act,
+                                    const OsLinActiveTarget *pre_act) {
     snap->status = OS_LIN_AX_EMPTY;
     snap->sel_len = 0;
     snap->sel[0] = '\0';
 
     OsLinActiveTarget act = { 0 };
-    if (os_lin_active_target(&act)) {
+    bool got_act = false;
+    if (has_pre_act && pre_act) {
+        act = *pre_act;
+        got_act = true;
+    } else {
+        got_act = os_lin_active_target(&act);
+    }
+    if (got_act) {
         os_lin_trim_clean(act.app_id);
         os_lin_trim_clean(act.app_name);
+        os_lin_trim_clean(act.window_title);
         if (os_lin_target_is_self(&act)) {
             snap->app_id[0] = '\0';
             snap->app_name[0] = '\0';
+            snap->window_title[0] = '\0';
             snap->pid = 0u;
             snap->window_id = 0u;
+            snap->is_terminal_tag = false;
         } else {
             snprintf(snap->app_id, sizeof(snap->app_id), "%s", act.app_id);
             snprintf(snap->app_name, sizeof(snap->app_name), "%s", act.app_name);
+            snprintf(snap->window_title, sizeof(snap->window_title), "%s", act.window_title);
             snap->pid = act.pid;
             snap->window_id = act.window_id;
+            snap->is_terminal_tag = act.is_terminal_tag;
         }
     } else {
         snap->app_id[0] = '\0';
         snap->app_name[0] = '\0';
+        snap->window_title[0] = '\0';
         snap->pid = 0u;
         snap->window_id = 0u;
+        snap->is_terminal_tag = false;
     }
     if (os_lin_sel_is_password_manager(snap->app_id) ||
         os_lin_sel_is_password_manager(snap->app_name)) {
@@ -196,96 +263,115 @@ static void os_lin_sel_read_primary(OsLinSelSnap *snap) {
         return;
     }
 
-    ClipBackend be = pick_clip_read_backend();
-    if (be == CLIP_BACKEND_NONE) return;
-
-    ClipTypesSnap types;
-    bool timed_out = false;
-    if (!os_lin_sel_inspect_primary(be, &types, &timed_out)) {
-        snap->status = timed_out ? OS_LIN_AX_TIMEOUT : OS_LIN_AX_EMPTY;
-        return;
-    }
-    if (types.concealed) {
-        snap->status = OS_LIN_AX_SECURE;
-        return;
-    }
-    if (!types.has_text || !types.text_type[0]) return;
-
-    char *argv_wl[] = { (char *)"wl-paste", (char *)"--primary", (char *)"--no-newline",
-                        (char *)"--type", types.text_type, NULL };
-    char *argv_xc[] = { (char *)"xclip", (char *)"-o", (char *)"-selection", (char *)"primary",
-                        (char *)"-t", types.text_type, NULL };
-    char *const *argv = (be == CLIP_BACKEND_WL) ? argv_wl : argv_xc;
-
     // One sentinel byte past OS_LIN_SEL_MAX_BYTES plus NUL distinguishes exact-fit from oversize.
     const size_t raw_cap = (size_t)OS_LIN_SEL_MAX_BYTES + 2u;
     uint8_t *raw = (uint8_t *)malloc(raw_cap);
     if (!raw) return;
 
-    Gui2LinuxChildOpts opts = {
-        .timeout_ms = OS_LIN_SEL_TIMEOUT_MS,
-        .merge_stderr = false,
-        .drain_to_eof = false,
-    };
-    int code = 127;
-    size_t got = gui2_linux_run_child(argv, &opts, (char *)raw, raw_cap, &code);
-    if (code == 124) {
-        snap->status = OS_LIN_AX_TIMEOUT;
-        goto done;
-    }
-    if (got > (size_t)OS_LIN_SEL_MAX_BYTES) {
-        snap->status = OS_LIN_AX_TOO_LARGE;
-        goto done;
-    }
-    if (code != 0) goto done;
-
-    // TOCTOU guard: re-check PRIMARY targets so a concealed selection published during the read
-    // is discarded instead of surfaced.
-    ClipTypesSnap after;
-    bool after_timeout = false;
-    if (!os_lin_sel_inspect_primary(be, &after, &after_timeout)) {
-        snap->status = after_timeout ? OS_LIN_AX_TIMEOUT : OS_LIN_AX_EMPTY;
-        goto done;
-    }
-    if (after.concealed) {
-        snap->status = OS_LIN_AX_SECURE;
-        goto done;
-    }
-    if (got == 0) goto done;
-
-    if (strcmp(types.text_type, "STRING") == 0) {
-        if (memchr(raw, 0, got) != NULL) {
-            snap->status = OS_LIN_AX_INCOMPLETE;
-            goto done;
+    // Fast path on Wayland: direct ext-data-control-v1 / zwlr-data-control-v1 v2 read (zero subprocesses).
+    bool primary_settled = false;
+    char wl_mime[64] = { 0 };
+    size_t wl_len = 0u;
+    uint8_t wl_st = OS_LIN_AX_EMPTY;
+    if (os_lin_wl_read_primary_raw(raw, (size_t)OS_LIN_SEL_MAX_BYTES,
+                                   &wl_len, wl_mime, sizeof(wl_mime), &wl_st) == OS_LIN_WL_SEL_DONE) {
+        primary_settled = true;
+        if (wl_st == OS_LIN_AX_READY) {
+            os_lin_sel_decode_payload(snap, wl_mime, raw, wl_len);
+        } else {
+            snap->status = wl_st;
         }
-        bool conv_trunc = false;
-        size_t n = clip_latin1_to_utf8(raw, got, snap->sel, (size_t)OS_LIN_SEL_MAX_BYTES, &conv_trunc);
-        if (conv_trunc) {
-            explicit_bzero(snap->sel, sizeof(snap->sel));
-            snap->status = OS_LIN_AX_TOO_LARGE;
-        } else if (n > 0) {
-            snap->sel[n] = '\0';
-            snap->sel_len = n;
-            snap->status = OS_LIN_AX_READY;
-        }
-    } else if (!os_lin_sel_utf8_valid(raw, got)) {
-        snap->status = OS_LIN_AX_INCOMPLETE;
-    } else {
-        memcpy(snap->sel, raw, got);
-        snap->sel[got] = '\0';
-        snap->sel_len = got;
-        snap->status = OS_LIN_AX_READY;
+        explicit_bzero(raw, raw_cap);
     }
 
-done:
+    if (!primary_settled) {
+        ClipBackend be = pick_clip_read_backend();
+        if (be != CLIP_BACKEND_NONE) {
+            ClipTypesSnap types;
+            bool timed_out = false;
+            if (!os_lin_sel_inspect_primary(be, &types, &timed_out)) {
+                snap->status = timed_out ? OS_LIN_AX_TIMEOUT : OS_LIN_AX_EMPTY;
+            } else if (types.concealed) {
+                snap->status = OS_LIN_AX_SECURE;
+            } else if (types.has_text && types.text_type[0]) {
+                char *argv_wl[] = { (char *)"wl-paste", (char *)"--primary", (char *)"--no-newline",
+                                    (char *)"--type", types.text_type, NULL };
+                char *argv_xc[] = { (char *)"xclip", (char *)"-o", (char *)"-selection", (char *)"primary",
+                                    (char *)"-t", types.text_type, NULL };
+                char *const *argv = (be == CLIP_BACKEND_WL) ? argv_wl : argv_xc;
+
+                Gui2LinuxChildOpts opts = {
+                    .timeout_ms = OS_LIN_SEL_TIMEOUT_MS,
+                    .merge_stderr = false,
+                    .drain_to_eof = false,
+                };
+                int code = 127;
+                size_t got = gui2_linux_run_child(argv, &opts, (char *)raw, raw_cap, &code);
+                if (code == 124) {
+                    snap->status = OS_LIN_AX_TIMEOUT;
+                } else if (got > (size_t)OS_LIN_SEL_MAX_BYTES) {
+                    snap->status = OS_LIN_AX_TOO_LARGE;
+                } else if (code == 0) {
+                    // TOCTOU guard: re-check PRIMARY targets so a concealed selection published during
+                    // the read is discarded instead of surfaced.
+                    ClipTypesSnap after;
+                    bool after_timeout = false;
+                    if (!os_lin_sel_inspect_primary(be, &after, &after_timeout)) {
+                        snap->status = after_timeout ? OS_LIN_AX_TIMEOUT : OS_LIN_AX_EMPTY;
+                    } else if (after.concealed) {
+                        snap->status = OS_LIN_AX_SECURE;
+                    } else if (got > 0u) {
+                        os_lin_sel_decode_payload(snap, types.text_type, raw, got);
+                    }
+                }
+            }
+        }
+    }
+
     explicit_bzero(raw, raw_cap);
     free(raw);
+
+    // AT-SPI2 enrichment & fallback when a non-self external PID is known:
+    // - Rejects focused password fields (ATSPI_ROLE_PASSWORD_TEXT) as OS_LIN_AX_SECURE.
+    // - Reads keyboard selections (Ctrl+A / Shift+Arrow) when PRIMARY is empty.
+    // - Tracks the editable accessible span so AI replace-selected-text can verify/re-select it.
+    if (snap->pid > 0uLL &&
+        (snap->status == OS_LIN_AX_READY || snap->status == OS_LIN_AX_EMPTY)) {
+        OsLinAtspiProbe *probe = (OsLinAtspiProbe *)calloc(1, sizeof(*probe));
+        if (probe) {
+            bool has_pri = (snap->status == OS_LIN_AX_READY && snap->sel_len > 0u);
+            os_lin_atspi_probe_selection(snap->pid, has_pri ? snap->sel : NULL,
+                                         has_pri ? snap->sel_len : 0u, probe);
+            if (probe->is_password) {
+                explicit_bzero(snap->sel, sizeof(snap->sel));
+                snap->sel_len = 0u;
+                snap->status = OS_LIN_AX_SECURE;
+                os_lin_atspi_place_clear(&probe->place);
+            } else {
+                if (!has_pri && probe->has_text && probe->text_len > 0u &&
+                    os_lin_sel_utf8_valid(probe->text, probe->text_len)) {
+                    memcpy(snap->sel, probe->text, probe->text_len);
+                    snap->sel[probe->text_len] = '\0';
+                    snap->sel_len = probe->text_len;
+                    snap->status = OS_LIN_AX_READY;
+                }
+                if (probe->place.valid) {
+                    snap->atspi_place = probe->place;
+                    memset(&probe->place, 0, sizeof(probe->place));
+                }
+            }
+            explicit_bzero(probe->text, sizeof(probe->text));
+            free(probe);
+        }
+    }
 }
 
 static void *os_lin_sel_worker(void *arg) {
     OsLinSelJob *job = (OsLinSelJob *)arg;
     uint64_t host = job->host;
     uint64_t seq = job->seq;
+    bool has_pre_act = job->has_pre_act;
+    OsLinActiveTarget pre_act = job->pre_act;
     free(job);
 
     OsLinSelSnap *snap = (OsLinSelSnap *)calloc(1, sizeof(*snap));
@@ -299,16 +385,19 @@ static void *os_lin_sel_worker(void *arg) {
     }
     snap->host = host;
     snap->seq = seq;
-    os_lin_sel_read_primary(snap);
+    os_lin_sel_read_primary(snap, has_pre_act, &pre_act);
 
     pthread_mutex_lock(&g_sel_mu);
     bool current = (g_sel.host == host && g_sel.seq == seq);
     if (current) {
+        os_lin_atspi_place_clear(&g_sel.atspi_place);
         explicit_bzero(&g_sel, sizeof(g_sel));
         g_sel = *snap;
+        memset(&snap->atspi_place, 0, sizeof(snap->atspi_place));
     }
     pthread_mutex_unlock(&g_sel_mu);
 
+    os_lin_atspi_place_clear(&snap->atspi_place);
     explicit_bzero(snap, sizeof(*snap));
     free(snap);
     if (current) gui2_linux_shell_post_menu(host, GUI2_MENU_CONTEXT_READY, 0);
@@ -317,12 +406,16 @@ static void *os_lin_sel_worker(void *arg) {
 
 uint64_t switchblade_mac_ai_capture_selection(uint64_t host) {
     if (host == 0uLL || gui2_linux_shell_is_headless(host)) return 0;
-    OsLinSelJob *job = (OsLinSelJob *)malloc(sizeof(*job));
+    OsLinSelJob *job = (OsLinSelJob *)calloc(1, sizeof(*job));
     if (!job) return 0;
+
+    // Capture the active window synchronously before Switchblade maps and takes focus.
+    job->has_pre_act = os_lin_active_target(&job->pre_act);
 
     pthread_mutex_lock(&g_sel_mu);
     uint64_t seq = g_sel.seq + 1uLL;
     if (seq == 0uLL) seq = 1uLL;
+    os_lin_atspi_place_clear(&g_sel.atspi_place);
     explicit_bzero(&g_sel, sizeof(g_sel));
     g_sel.host = host;
     g_sel.seq = seq;
@@ -354,10 +447,12 @@ uint64_t switchblade_mac_ax_read_context(uint64_t host, uint8_t *buf, uint64_t c
     int hdr_len = snprintf(
         (char *)buf,
         (size_t)cap,
-        "%u\t0\t%s\t%s\t\t\t%zu\t%llu\n",
+        "%u\t%llu\t%s\t%s\t%s\t\t%zu\t%llu\n",
         (unsigned)g_sel.status,
+        (unsigned long long)g_sel.pid,
         g_sel.app_name,
         g_sel.app_id,
+        g_sel.window_title,
         sel_len,
         (unsigned long long)g_sel.seq
     );

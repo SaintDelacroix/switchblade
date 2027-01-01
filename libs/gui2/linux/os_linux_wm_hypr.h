@@ -1,13 +1,21 @@
-// Hyprland socket1 command formatting and [[BATCH]] reply validation.
-// Kept standalone so unit tests can exercise it directly alongside os_linux_wm.c.
+// Hyprland socket1 command formatting, IPC helpers, and [[BATCH]] reply validation.
+// Kept standalone so os_linux_wm.c, os_linux_paste.h, and unit tests can share it
+// without extra cross-module linker dependencies.
 #pragma once
 
+#include <errno.h>
 #include <inttypes.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <sys/un.h>
+#include <unistd.h>
 
 #ifndef WM_OP_SET_FRAME
 #define WM_OP_SET_FRAME 0u
@@ -110,4 +118,146 @@ static inline size_t wm_hypr_format_cmd(char *out, size_t cap, bool lua,
     }
     if (n <= 0 || (size_t)n >= cap) return 0;
     return expected;
+}
+
+// ---- Standalone Hyprland socket1 IPC helpers (shared by os_linux_paste.h & tests) ----
+
+static inline int wm_hypr_ipc_connect(void) {
+    const char *sig = getenv("HYPRLAND_INSTANCE_SIGNATURE");
+    if (!sig || !sig[0] || strchr(sig, '/')) return -1;
+    char path[512];
+    const char *rt = getenv("XDG_RUNTIME_DIR");
+    for (int pass = 0; pass < 2; pass++) {
+        int n = 0;
+        if (pass == 0) {
+            if (!rt || !rt[0]) continue;
+            n = snprintf(path, sizeof(path), "%s/hypr/%s/.socket.sock", rt, sig);
+        } else {
+            n = snprintf(path, sizeof(path), "/tmp/hypr/%s/.socket.sock", sig);
+        }
+        if (n <= 0 || (size_t)n >= sizeof(path)) continue;
+        struct sockaddr_un sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.sun_family = AF_UNIX;
+        if ((size_t)n >= sizeof(sa.sun_path)) continue;
+        memcpy(sa.sun_path, path, (size_t)n + 1u);
+        int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        if (fd < 0) continue;
+        struct timeval tv = { .tv_sec = 0, .tv_usec = 500000 };
+        (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        if (connect(fd, (struct sockaddr *)&sa, sizeof(sa)) == 0) return fd;
+        close(fd);
+    }
+    return -1;
+}
+
+static inline bool wm_hypr_socket_reachable(void) {
+    int fd = wm_hypr_ipc_connect();
+    if (fd < 0) return false;
+    close(fd);
+    return true;
+}
+
+static inline size_t wm_hypr_ipc_exchange(const char *req, char *out, size_t cap) {
+    if (!req || !out || cap == 0u) return 0u;
+    int fd = wm_hypr_ipc_connect();
+    if (fd < 0) return 0u;
+    const uint8_t *p = (const uint8_t *)req;
+    size_t rem = strlen(req);
+    bool ok = true;
+    while (rem > 0u) {
+        ssize_t w = send(fd, p, rem, MSG_NOSIGNAL);
+        if (w < 0 && errno == EINTR) continue;
+        if (w <= 0) { ok = false; break; }
+        p += (size_t)w;
+        rem -= (size_t)w;
+    }
+    size_t len = 0u;
+    if (ok) {
+        while (len < cap) {
+            ssize_t r = read(fd, out + len, cap - len);
+            if (r < 0 && errno == EINTR) continue;
+            if (r <= 0) break;
+            len += (size_t)r;
+        }
+    }
+    close(fd);
+    return len;
+}
+
+// Format a Hyprland key-chord dispatch for either legacy hyprlang (`dispatch sendshortcut`)
+// or Lua config mode (`/eval hl.dispatch(hl.dsp.send_key_state(...))` + 50 ms oneshot up).
+// `mods` and `key` are restricted to static ASCII chord tokens ("CTRL", "CTRL SHIFT", "SHIFT",
+// "V", "Insert", "Left").
+static inline bool wm_hypr_format_key_cmd(char *out, size_t cap, bool lua,
+                                          uint64_t addr, const char *mods, const char *key) {
+    if (!out || cap == 0u || !mods || !key || !key[0]) return false;
+    int n = 0;
+    if (lua) {
+        n = snprintf(
+            out, cap,
+            "/eval hl.dispatch(hl.dsp.send_key_state({ mods = \"%s\", key = \"%s\", state = \"down\" })) "
+            "hl.timer(function() hl.dispatch(hl.dsp.send_key_state({ mods = \"%s\", key = \"%s\", state = \"up\" })) end, "
+            "{ timeout = 50, type = \"oneshot\" })",
+            mods, key, mods, key);
+    } else if (addr != 0uLL) {
+        n = snprintf(out, cap, "dispatch sendshortcut %s, %s, address:0x%" PRIx64, mods, key, addr);
+    } else {
+        n = snprintf(out, cap, "dispatch sendshortcut %s, %s, activewindow", mods, key);
+    }
+    return n > 0 && (size_t)n < cap;
+}
+
+// Format a focus request for a hex window address without warping the cursor.
+static inline bool wm_hypr_format_focus_cmd(char *out, size_t cap, bool lua, uint64_t addr) {
+    if (!out || cap == 0u || addr == 0uLL) return false;
+    int n = 0;
+    if (lua) {
+        n = snprintf(
+            out, cap,
+            "/eval local warps = hl.get_config(\"cursor.no_warps\") "
+            "hl.config({ cursor = { no_warps = true } }) "
+            "pcall(hl.dispatch, hl.dsp.focus({ window = \"address:0x%" PRIx64 "\" })) "
+            "hl.config({ cursor = { no_warps = warps } })",
+            addr);
+    } else {
+        n = snprintf(out, cap, "dispatch focuswindow address:0x%" PRIx64, addr);
+    }
+    return n > 0 && (size_t)n < cap;
+}
+
+static inline bool wm_hypr_dispatch_key(uint64_t addr, const char *mods, const char *key) {
+    static _Atomic bool s_key_lua = false;
+    bool lua = atomic_load_explicit(&s_key_lua, memory_order_relaxed);
+    char cmd[512];
+    char reply[512];
+    if (!wm_hypr_format_key_cmd(cmd, sizeof(cmd), lua, addr, mods, key)) return false;
+    size_t rlen = wm_hypr_ipc_exchange(cmd, reply, sizeof(reply));
+    if (wm_hypr_reply_ok(reply, rlen, 1u)) return true;
+    if (!lua && wm_hypr_reply_is_lua_mode(reply, rlen)) {
+        atomic_store_explicit(&s_key_lua, true, memory_order_relaxed);
+        if (!wm_hypr_format_key_cmd(cmd, sizeof(cmd), true, addr, mods, key)) return false;
+        rlen = wm_hypr_ipc_exchange(cmd, reply, sizeof(reply));
+        return wm_hypr_reply_ok(reply, rlen, 1u);
+    }
+    return false;
+}
+
+static inline bool wm_hypr_focus_window_quiet(uint64_t addr) {
+    static _Atomic bool s_focus_lua = false;
+    if (addr == 0uLL) return false;
+    bool lua = atomic_load_explicit(&s_focus_lua, memory_order_relaxed);
+    char cmd[512];
+    char reply[512];
+    if (!wm_hypr_format_focus_cmd(cmd, sizeof(cmd), lua, addr)) return false;
+    size_t rlen = wm_hypr_ipc_exchange(cmd, reply, sizeof(reply));
+    if (wm_hypr_reply_ok(reply, rlen, 1u)) return true;
+    if (!lua && wm_hypr_reply_is_lua_mode(reply, rlen)) {
+        atomic_store_explicit(&s_focus_lua, true, memory_order_relaxed);
+        if (!wm_hypr_format_focus_cmd(cmd, sizeof(cmd), true, addr)) return false;
+        rlen = wm_hypr_ipc_exchange(cmd, reply, sizeof(reply));
+        return wm_hypr_reply_ok(reply, rlen, 1u);
+    }
+    return false;
 }
