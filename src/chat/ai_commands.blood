@@ -270,6 +270,18 @@ priv fn ai_clean_answer(raw: str, source: str) -> str {
     t
 }
 
+/// Preserve leading and trailing ASCII whitespace from `source` around a non-empty cleaned answer
+/// so replacing a selection that included boundary spaces keeps surrounding word separation intact.
+priv fn ai_preserve_edges(cleaned: str, source: str) -> str {
+    if cleaned.len() == 0 || std.text.trim(source).len() == 0 { return cleaned.clone() }
+    let lead: u64 = 0
+    while lead < source.len() && std.text.is_ascii_space(source.byte(lead)) { lead = lead + 1 }
+    let tail: u64 = source.len()
+    while tail > lead && std.text.is_ascii_space(source.byte(tail - 1)) { tail = tail - 1 }
+    if lead == 0 && tail == source.len() { return cleaned.clone() }
+    "${source[0..lead]}$cleaned${source[tail..source.len()]}"
+}
+
 /// The fixed demo answer a result view shows in `--demo` runs. Synthetic content only.
 priv fn ai_demo_answer() -> str {
     AI_DEMO_ANSWER

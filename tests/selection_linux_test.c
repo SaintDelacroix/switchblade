@@ -29,6 +29,8 @@ static pthread_mutex_t g_app_mu = PTHREAD_MUTEX_INITIALIZER;
 static bool            g_app_ok = false;
 static char            g_app_id[128] = { 0 };
 static char            g_app_name[128] = { 0 };
+static char            g_app_title[256] = { 0 };
+static uint64_t        g_app_pid = 0;
 
 static char g_tmp[256] = { 0 };
 static char g_log[320] = { 0 };
@@ -68,15 +70,30 @@ bool os_lin_active_app(char *id_out, size_t id_sz, char *name_out, size_t name_s
 bool os_lin_active_target(OsLinActiveTarget *out) {
     if (!out) return false;
     memset(out, 0, sizeof(*out));
-    return os_lin_active_app(out->app_id, sizeof(out->app_id), out->app_name, sizeof(out->app_name));
+    pthread_mutex_lock(&g_app_mu);
+    bool ok = g_app_ok;
+    if (ok) {
+        snprintf(out->app_id, sizeof(out->app_id), "%s", g_app_id);
+        snprintf(out->app_name, sizeof(out->app_name), "%s", g_app_name);
+        snprintf(out->window_title, sizeof(out->window_title), "%s", g_app_title);
+        out->pid = g_app_pid;
+    }
+    pthread_mutex_unlock(&g_app_mu);
+    return ok;
 }
 
-static void set_active_app(const char *id, const char *name) {
+static void set_active_app_ex(const char *id, const char *name, const char *title, uint64_t pid) {
     pthread_mutex_lock(&g_app_mu);
     g_app_ok = (id != NULL || name != NULL);
     snprintf(g_app_id, sizeof(g_app_id), "%s", id ? id : "");
     snprintf(g_app_name, sizeof(g_app_name), "%s", name ? name : "");
+    snprintf(g_app_title, sizeof(g_app_title), "%s", title ? title : "");
+    g_app_pid = pid;
     pthread_mutex_unlock(&g_app_mu);
+}
+
+static void set_active_app(const char *id, const char *name) {
+    set_active_app_ex(id, name, NULL, 0u);
 }
 
 static int rm_cb(const char *p, const struct stat *sb, int tf, struct FTW *fb) {
@@ -231,8 +248,10 @@ static bool wait_ctx_events(int target, int timeout_ms) {
 
 typedef struct {
     unsigned           status;
+    unsigned long long pid;
     char               app_name[128];
     char               app_id[128];
+    char               window_title[256];
     size_t             sel_len;
     unsigned long long seq;
     size_t             hdr_len;
@@ -249,7 +268,7 @@ static ParsedWire parse_wire(const uint8_t *buf, size_t n) {
     w.body = nl + 1;
     w.body_len = n - w.hdr_len;
 
-    char head[512];
+    char head[1024];
     CHECK(w.hdr_len <= sizeof(head));
     memcpy(head, buf, w.hdr_len - 1u);
     head[w.hdr_len - 1u] = '\0';
@@ -268,10 +287,11 @@ static ParsedWire parse_wire(const uint8_t *buf, size_t n) {
     CHECK(nc == 8);
     CHECK(strchr(cols[7], '\t') == NULL);
     w.status = (unsigned)strtoul(cols[0], NULL, 10);
-    CHECK(strcmp(cols[1], "0") == 0);
+    w.pid = strtoull(cols[1], NULL, 10);
     snprintf(w.app_name, sizeof(w.app_name), "%s", cols[2]);
     snprintf(w.app_id, sizeof(w.app_id), "%s", cols[3]);
-    CHECK(cols[4][0] == '\0' && cols[5][0] == '\0');
+    snprintf(w.window_title, sizeof(w.window_title), "%s", cols[4]);
+    CHECK(cols[5][0] == '\0');
     w.sel_len = (size_t)strtoull(cols[6], NULL, 10);
     w.seq = strtoull(cols[7], NULL, 10);
     return w;
@@ -593,6 +613,67 @@ int main(void) {
     unsetenv("DISPLAY");
     (void)capture_and_read(host, buf, sizeof(buf), &w);
     CHECK(w.status == 3 && w.sel_len == 0 && w.body_len == 0);
+
+    // 19. Synchronous pre-summon target capture preserves window title & PID even if Switchblade
+    //     immediately takes focus while the worker is still reading PRIMARY.
+    setenv("PATH", bin_wl, 1);
+    setenv("WAYLAND_DISPLAY", "wayland-test-0", 1);
+    unsetenv("DISPLAY");
+    reset_env_flags(read_mark, toctou_flag);
+    set_active_app_ex("firefox", "Firefox", "PR #747\t—\nGitHub", 42424u);
+    write_str(types_file, "text/plain;charset=utf-8\n", 0600);
+    write_str(data_file, "captured before focus shift", 0600);
+    setenv("SB_SLEEP_LIST", "0.05", 1);
+    {
+        int before = ctx_event_count();
+        uint64_t seq = switchblade_mac_ai_capture_selection(host);
+        CHECK(seq > 0);
+        // Simulate Switchblade mapping and taking focus immediately after summon.
+        set_active_app_ex("switchblade", "Switchblade", "Switchblade", (uint64_t)getpid());
+        CHECK(wait_ctx_events(before + 1, 2000));
+        uint64_t n = switchblade_mac_ax_read_context(host, buf, sizeof(buf));
+        CHECK(n > 0);
+        w = parse_wire(buf, (size_t)n);
+        CHECK(w.seq == seq && w.status == 2 && w.pid == 42424u);
+        CHECK(strcmp(w.app_id, "firefox") == 0 && strcmp(w.app_name, "Firefox") == 0);
+        CHECK(strcmp(w.window_title, "PR #747 \xE2\x80\x94 GitHub") == 0);
+        CHECK(w.sel_len == 27u && memcmp(w.body, "captured before focus shift", 27u) == 0);
+    }
+
+    // 20. Invisible-only selections (whitespace, NBSP, ZWSP, BOM, U+FFFC) return status 3 (Empty).
+    {
+        const char *invis[] = {
+            "   \t\r\n  ",
+            "\xC2\xA0\xE2\x80\x8B\xEF\xBB\xBF\xEF\xBF\xBC",
+        };
+        for (size_t i = 0; i < sizeof(invis) / sizeof(invis[0]); i++) {
+            reset_env_flags(read_mark, toctou_flag);
+            write_str(types_file, "text/plain;charset=utf-8\n", 0600);
+            write_str(data_file, invis[i], 0600);
+            (void)capture_and_read(host, buf, sizeof(buf), &w);
+            CHECK(w.status == 3 && w.sel_len == 0 && w.body_len == 0);
+        }
+    }
+
+    // 21. Extended secret-app guards (pinentry, gcr-prompter, polkit agents, *secrets).
+    {
+        const char *extra_pw[] = {
+            "pinentry-gtk", "pinentry-qt", "gcr-prompter",
+            "hyprpolkitagent", "polkit-gnome-authentication-agent-1",
+            "org.gnome.World.Secrets",
+        };
+        for (size_t i = 0; i < sizeof(extra_pw) / sizeof(extra_pw[0]); i++) {
+            reset_env_flags(read_mark, toctou_flag);
+            set_active_app(extra_pw[i], extra_pw[i]);
+            write_str(types_file, "text/plain;charset=utf-8\n", 0600);
+            write_str(data_file, "pinentry-secret", 0600);
+            size_t log_before = read_file_str(g_log, logbuf, sizeof(logbuf));
+            (void)capture_and_read(host, buf, sizeof(buf), &w);
+            size_t log_after = read_file_str(g_log, logbuf, sizeof(logbuf));
+            CHECK(w.status == 4 && w.sel_len == 0 && w.body_len == 0);
+            CHECK(log_after == log_before);
+        }
+    }
 
     // 18. Global audit: zero regular-clipboard reads, zero xsel/wl-copy/Ctrl+C tool calls.
     char badbuf[4096];

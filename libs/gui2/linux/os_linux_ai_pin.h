@@ -10,6 +10,7 @@ typedef struct {
     uint64_t          sel_seq;
     uint64_t          gen;
     OsLinActiveTarget target;
+    OsLinAtspiPlace   atspi_place;
 } OsLinAiPin;
 
 static pthread_mutex_t g_ai_pin_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -83,6 +84,7 @@ static void os_lin_ai_clear_pin_locked(void) {
     g_ai_pin.host = 0uLL;
     g_ai_pin.sel_seq = 0uLL;
     memset(&g_ai_pin.target, 0, sizeof(g_ai_pin.target));
+    os_lin_atspi_place_clear(&g_ai_pin.atspi_place);
 }
 
 // Pin the focused non-self, non-password-manager application for a pending AI paste run.
@@ -104,29 +106,46 @@ uint64_t switchblade_mac_ai_pin_target(uint64_t host) {
     OsLinActiveTarget sel_target = { 0 };
     snprintf(sel_target.app_id, sizeof(sel_target.app_id), "%s", g_sel.app_id);
     snprintf(sel_target.app_name, sizeof(sel_target.app_name), "%s", g_sel.app_name);
+    snprintf(sel_target.window_title, sizeof(sel_target.window_title), "%s", g_sel.window_title);
     sel_target.pid = g_sel.pid;
     sel_target.window_id = g_sel.window_id;
+    sel_target.is_terminal_tag = g_sel.is_terminal_tag;
+    OsLinAtspiPlace sel_place = { 0 };
+    if (sel_host == host && sel_status == OS_LIN_AX_READY && g_sel.atspi_place.valid) {
+        (void)os_lin_atspi_place_clone(&g_sel.atspi_place, &sel_place);
+    }
     pthread_mutex_unlock(&g_sel_mu);
 
     OsLinActiveTarget cand = { 0 };
-    if (!os_lin_active_target(&cand)) return 0uLL;
+    if (!os_lin_active_target(&cand)) {
+        os_lin_atspi_place_clear(&sel_place);
+        return 0uLL;
+    }
     os_lin_ai_normalize_target(&cand);
 
     if (os_lin_target_is_self(&cand)) {
         if (sel_host != host ||
             (sel_status != OS_LIN_AX_READY && sel_status != OS_LIN_AX_EMPTY)) {
+            os_lin_atspi_place_clear(&sel_place);
             return 0uLL;
         }
         cand = sel_target;
         os_lin_ai_normalize_target(&cand);
     }
-    if (!os_lin_ai_target_usable(&cand)) return 0uLL;
+    if (!os_lin_ai_target_usable(&cand)) {
+        os_lin_atspi_place_clear(&sel_place);
+        return 0uLL;
+    }
+    if (sel_place.valid && cand.pid > 0uLL && sel_place.pid != cand.pid) {
+        os_lin_atspi_place_clear(&sel_place);
+    }
 
     pthread_mutex_lock(&g_ai_pin_mu);
     g_ai_pin.valid = true;
     g_ai_pin.host = host;
     g_ai_pin.sel_seq = sel_seq;
     g_ai_pin.target = cand;
+    g_ai_pin.atspi_place = sel_place;
     g_ai_pin.gen++;
     pthread_mutex_unlock(&g_ai_pin_mu);
     return 1uLL;
@@ -145,18 +164,28 @@ uint64_t switchblade_mac_ai_paste_back(uint64_t host, const uint8_t *text, uint6
         return 0uLL;
     }
     OsLinAiPin pin = g_ai_pin;
+    memset(&g_ai_pin.atspi_place, 0, sizeof(g_ai_pin.atspi_place));
     os_lin_ai_clear_pin_locked();
     pthread_mutex_unlock(&g_ai_pin_mu);
 
-    if (!text || text_len == 0uLL || gui2_linux_shell_is_headless(host)) return 0uLL;
+    if (!text || text_len == 0uLL || gui2_linux_shell_is_headless(host)) {
+        os_lin_atspi_place_clear(&pin.atspi_place);
+        return 0uLL;
+    }
 
     pthread_mutex_lock(&g_sel_mu);
     bool same_sel = (g_sel.seq == pin.sel_seq);
     pthread_mutex_unlock(&g_sel_mu);
-    if (!same_sel) return 0uLL;
+    if (!same_sel) {
+        os_lin_atspi_place_clear(&pin.atspi_place);
+        return 0uLL;
+    }
 
     PasteTool tool = pick_paste_tool();
-    if (tool == PASTE_TOOL_NONE) return 0uLL;
+    if (tool == PASTE_TOOL_NONE) {
+        os_lin_atspi_place_clear(&pin.atspi_place);
+        return 0uLL;
+    }
 
     const char *wl = getenv("WAYLAND_DISPLAY");
     bool is_cosmic = (wl && wl[0] && os_lin_is_cosmic_desktop());
@@ -166,17 +195,25 @@ uint64_t switchblade_mac_ai_paste_back(uint64_t host, const uint8_t *text, uint6
         // If Switchblade itself is still focused while hiding, let the worker's focus
         // wait settle onto the returning app and verify the pin before dispatching.
         if (!os_lin_target_is_self(&cur) && !os_lin_ai_target_matches(&pin.target, &cur)) {
+            os_lin_atspi_place_clear(&pin.atspi_place);
             return 0uLL;
         }
     } else if (!is_cosmic) {
         // On COSMIC no toplevel reports activated while the panel is closing; the worker
         // waits on a single Wayland connection and fails closed if the target does not match.
+        os_lin_atspi_place_clear(&pin.atspi_place);
         return 0uLL;
     }
 
     pid_t writer_pid = -1;
-    if (!linux_write_clipboard_text(text, text_len, &writer_pid)) return 0uLL;
-    return spawn_delayed_pinned_paste(host, tool, writer_pid, text, (size_t)text_len,
-                                      &pin.target, os_lin_ai_pin_verify,
-                                      pin.gen, pin.sel_seq);
+    if (!linux_write_clipboard_text(text, text_len, &writer_pid)) {
+        os_lin_atspi_place_clear(&pin.atspi_place);
+        return 0uLL;
+    }
+    uint64_t ticket = spawn_delayed_pinned_paste(host, tool, writer_pid, text, (size_t)text_len,
+                                                 &pin.target, os_lin_ai_pin_verify,
+                                                 pin.gen, pin.sel_seq,
+                                                 pin.atspi_place.valid ? &pin.atspi_place : NULL);
+    os_lin_atspi_place_clear(&pin.atspi_place);
+    return ticket;
 }

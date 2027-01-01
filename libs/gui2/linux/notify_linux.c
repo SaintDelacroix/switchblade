@@ -185,3 +185,90 @@ uint64_t switchblade_mac_notify(uint64_t host, const uint8_t *title, uint64_t ti
     }
     return 0u;
 }
+
+/// Show a transient, self-replacing desktop status toast for background AI paste commands
+/// (`ttl_ms == 0` while running, positive `ttl_ms` on completion/error; empty text is a no-op).
+uint64_t switchblade_mac_ai_toast(uint64_t host, const uint8_t *text, uint64_t text_len, uint64_t ttl_ms) {
+    if (gui2_linux_shell_is_headless(host) || !text || text_len == 0u || text_len > 256u) return 0u;
+    char msg_buf[NOTIFY_TITLE_CAP];
+    notify_sanitize(text, text_len, msg_buf, sizeof(msg_buf));
+    if (msg_buf[0] == '\0') return 0u;
+
+    uint64_t expire_ms = (ttl_ms == 0u) ? 8000u : (ttl_ms > 15000u ? 15000u : ttl_ms);
+    char expire_str[24];
+    snprintf(expire_str, sizeof(expire_str), "%llu", (unsigned long long)expire_ms);
+
+    NotifyBackend be = notify_pick_backend();
+    if (be == NOTIFY_BACKEND_SEND) {
+        char *argv[] = {
+            (char *)"notify-send",
+            (char *)"--app-name=Switchblade",
+            (char *)"-t",
+            expire_str,
+            (char *)"-h",
+            (char *)"int:transient:1",
+            (char *)"-h",
+            (char *)"string:x-canonical-private-synchronous:switchblade-ai",
+            (char *)"--",
+            msg_buf,
+            NULL,
+        };
+        return gui2_linux_spawn_detached(argv) ? 1u : 0u;
+    }
+    if (be == NOTIFY_BACKEND_BUSCTL) {
+        char *argv[] = {
+            (char *)"busctl",
+            (char *)"--user",
+            (char *)"call",
+            (char *)"--",
+            (char *)"org.freedesktop.Notifications",
+            (char *)"/org/freedesktop/Notifications",
+            (char *)"org.freedesktop.Notifications",
+            (char *)"Notify",
+            (char *)"susssasa{sv}i",
+            (char *)"Switchblade",
+            (char *)"0",
+            (char *)"",
+            msg_buf,
+            (char *)"",
+            (char *)"0",
+            (char *)"2",
+            (char *)"transient",
+            (char *)"b",
+            (char *)"true",
+            (char *)"x-canonical-private-synchronous",
+            (char *)"s",
+            (char *)"switchblade-ai",
+            expire_str,
+            NULL,
+        };
+        return gui2_linux_spawn_detached(argv) ? 1u : 0u;
+    }
+    if (be == NOTIFY_BACKEND_GDBUS) {
+        char q_msg[NOTIFY_TITLE_CAP * 2u + 4u];
+        if (!notify_gvariant_quote(msg_buf, q_msg, sizeof(q_msg))) return 0u;
+        char *argv[] = {
+            (char *)"gdbus",
+            (char *)"call",
+            (char *)"--session",
+            (char *)"--dest",
+            (char *)"org.freedesktop.Notifications",
+            (char *)"--object-path",
+            (char *)"/org/freedesktop/Notifications",
+            (char *)"--method",
+            (char *)"org.freedesktop.Notifications.Notify",
+            (char *)"--",
+            (char *)"\"Switchblade\"",
+            (char *)"0",
+            (char *)"\"\"",
+            q_msg,
+            (char *)"\"\"",
+            (char *)"[]",
+            (char *)"{'transient': <true>, 'x-canonical-private-synchronous': <'switchblade-ai'>}",
+            expire_str,
+            NULL,
+        };
+        return gui2_linux_spawn_detached(argv) ? 1u : 0u;
+    }
+    return 0u;
+}

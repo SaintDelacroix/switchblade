@@ -115,6 +115,32 @@ static uint64_t wm_parse_hex_u64(const char *s) {
     return v;
 }
 
+static bool wm_hypr_parse_terminal_tags(const char *p, const char *end, const char **next_out) {
+    if (p >= end || *p != '[') return false;
+    bool is_term = false;
+    p = wm_json_ws(p + 1, end);
+    while (p < end && *p != ']') {
+        if (*p == '"') {
+            char tag[64] = { 0 };
+            p = wm_json_str(p, end, tag, sizeof(tag));
+            if (!p) { if (next_out) *next_out = NULL; return false; }
+            if (strcmp(tag, "terminal") == 0 || strcmp(tag, "terminal*") == 0) is_term = true;
+        } else {
+            p = wm_json_skip(p, end, 2);
+            if (!p) { if (next_out) *next_out = NULL; return false; }
+        }
+        p = wm_json_ws(p, end);
+        if (p < end && *p == ',') p = wm_json_ws(p + 1, end);
+        else break;
+    }
+    if (p < end && *p == ']') {
+        if (next_out) *next_out = p + 1;
+    } else if (next_out) {
+        *next_out = NULL;
+    }
+    return is_term;
+}
+
 static void wm_hypr_parse_active(const char *p, const char *end, OsLinActiveTarget *out) {
     p = wm_json_ws(p, end);
     if (p >= end || *p != '{') return;
@@ -130,6 +156,12 @@ static void wm_hypr_parse_active(const char *p, const char *end, OsLinActiveTarg
             p = wm_json_str(p, end, out->app_id, sizeof(out->app_id));
         } else if (p < end && *p == '"' && strcmp(key, "class") == 0) {
             p = wm_json_str(p, end, out->app_name, sizeof(out->app_name));
+        } else if (p < end && *p == '"' && strcmp(key, "title") == 0) {
+            p = wm_json_str(p, end, out->window_title, sizeof(out->window_title));
+        } else if (p < end && *p == '[' && strcmp(key, "tags") == 0) {
+            const char *after = NULL;
+            if (wm_hypr_parse_terminal_tags(p, end, &after)) out->is_terminal_tag = true;
+            p = after;
         } else if (p < end && *p >= '0' && *p <= '9' && strcmp(key, "pid") == 0) {
             p = wm_json_u64(p, end, &out->pid);
         } else if (p < end && *p == '"' && strcmp(key, "address") == 0) {
@@ -154,7 +186,7 @@ static bool wm_sway_find_focused(const char *p, const char *end, OsLinActiveTarg
     if (p >= end || *p != '{') return false;
     bool focused = false;
     uint64_t pid = 0u, node_id = 0u;
-    char app_id[128] = { 0 }, wp_inst[128] = { 0 }, wp_cls[128] = { 0 };
+    char app_id[128] = { 0 }, wp_inst[128] = { 0 }, wp_cls[128] = { 0 }, win_name[256] = { 0 };
     p = wm_json_ws(p + 1, end);
     while (p < end && *p != '}') {
         char key[32];
@@ -168,6 +200,8 @@ static bool wm_sway_find_focused(const char *p, const char *end, OsLinActiveTarg
             p += 4;
         } else if (strcmp(key, "app_id") == 0 && p < end && *p == '"') {
             p = wm_json_str(p, end, app_id, sizeof(app_id));
+        } else if (strcmp(key, "name") == 0 && p < end && *p == '"') {
+            p = wm_json_str(p, end, win_name, sizeof(win_name));
         } else if (strcmp(key, "pid") == 0 && p < end && *p >= '0' && *p <= '9') {
             p = wm_json_u64(p, end, &pid);
         } else if (strcmp(key, "id") == 0 && p < end && *p >= '0' && *p <= '9') {
@@ -197,6 +231,7 @@ static bool wm_sway_find_focused(const char *p, const char *end, OsLinActiveTarg
     }
     if (p < end && *p == '}' && next_out) *next_out = p + 1;
     if (!focused) return false;
+    if (win_name[0]) snprintf(out->window_title, sizeof(out->window_title), "%s", win_name);
     if (app_id[0]) {
         snprintf(out->app_id, sizeof(out->app_id), "%s", app_id);
         snprintf(out->app_name, sizeof(out->app_name), "%s", app_id);
@@ -212,6 +247,31 @@ static bool wm_sway_find_focused(const char *p, const char *end, OsLinActiveTarg
         return true;
     }
     return false;
+}
+
+static void wm_x11_window_title(xcb_connection_t *c, xcb_window_t w, char *out, size_t cap) {
+    if (!out || cap == 0 || w == XCB_WINDOW_NONE) return;
+    out[0] = '\0';
+    xcb_atom_t a_net_name = wm_atom(c, "_NET_WM_NAME");
+    xcb_atom_t a_utf8 = wm_atom(c, "UTF8_STRING");
+    xcb_get_property_reply_t *r = NULL;
+    if (a_net_name != XCB_ATOM_NONE && a_utf8 != XCB_ATOM_NONE) {
+        r = xcb_get_property_reply(c, xcb_get_property(c, 0, w, a_net_name, a_utf8, 0, 128), NULL);
+    }
+    if (!r || r->format != 8 || xcb_get_property_value_length(r) <= 0) {
+        free(r);
+        r = xcb_get_property_reply(c, xcb_get_property(c, 0, w, XCB_ATOM_WM_NAME, XCB_ATOM_STRING, 0, 128), NULL);
+    }
+    if (r && r->format == 8) {
+        int vlen = xcb_get_property_value_length(r);
+        if (vlen > 0) {
+            const uint8_t *val = (const uint8_t *)xcb_get_property_value(r);
+            size_t n = gui2_linux_utf8_floor(val, (size_t)vlen, cap - 1u);
+            if (n > 0) memcpy(out, val, n);
+            out[n] = '\0';
+        }
+    }
+    free(r);
 }
 
 // Identify the focused application and optional (pid, window_id) identity.
@@ -244,6 +304,7 @@ static bool wm_query_active(OsLinActiveTarget *out, bool allow_clip_owner) {
             if (active != 0) {
                 wm_x11_class_pair(c, (xcb_window_t)active, out->app_id, sizeof(out->app_id),
                                   out->app_name, sizeof(out->app_name));
+                wm_x11_window_title(c, (xcb_window_t)active, out->window_title, sizeof(out->window_title));
                 out->window_id = (uint64_t)active;
                 uint32_t pid = 0;
                 if (wm_prop32(c, (xcb_window_t)active, wm_atom(c, "_NET_WM_PID"), &pid, 1) == 1u) {
@@ -280,6 +341,7 @@ static bool wm_query_active(OsLinActiveTarget *out, bool allow_clip_owner) {
     }
     os_lin_trim_clean(out->app_id);
     os_lin_trim_clean(out->app_name);
+    os_lin_trim_clean(out->window_title);
     if (!out->app_id[0] && out->app_name[0]) snprintf(out->app_id, sizeof(out->app_id), "%s", out->app_name);
     if (!out->app_name[0] && out->app_id[0]) snprintf(out->app_name, sizeof(out->app_name), "%s", out->app_id);
     return out->app_id[0] != '\0' || out->app_name[0] != '\0';

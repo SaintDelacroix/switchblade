@@ -4,6 +4,8 @@
 
 #include "os_linux_internal.h"
 #include "os_linux_wm_cosmic.h"
+#include "os_linux_wm_hypr.h"
+#include "os_linux_atspi_sel.h"
 #include <sys/socket.h>
 #include <sys/un.h>
 
@@ -27,10 +29,11 @@
 #endif
 
 typedef enum {
-    PASTE_TOOL_NONE    = 0,
-    PASTE_TOOL_WTYPE   = 1,
-    PASTE_TOOL_YDOTOOL = 2,
-    PASTE_TOOL_XDOTOOL = 3,
+    PASTE_TOOL_NONE     = 0,
+    PASTE_TOOL_WTYPE    = 1,
+    PASTE_TOOL_YDOTOOL  = 2,
+    PASTE_TOOL_XDOTOOL  = 3,
+    PASTE_TOOL_HYPRLAND = 4,
 } PasteTool;
 
 typedef enum {
@@ -56,6 +59,7 @@ typedef struct {
     OsLinPinVerifyFn  pin_verify;
     uint64_t          pin_gen;
     uint64_t          pin_sel_seq;
+    OsLinAtspiPlace   atspi_place;  // owned editable AT-SPI2 span for verified AI replace
 } LinuxPasteJob;
 
 static inline void os_lin_sleep_ns(long ns) {
@@ -297,14 +301,30 @@ static inline PasteChord os_lin_paste_chord_for_app(const char *id, const char *
     return PASTE_CHORD_CTRL_V;
 }
 
+static inline PasteChord os_lin_paste_chord_for_target(const OsLinActiveTarget *t, bool is_image) {
+    if (is_image) return PASTE_CHORD_CTRL_V;
+    if (!t) return PASTE_CHORD_CTRL_V;
+    if (os_lin_is_primary_paste_terminal(t->app_id) || os_lin_is_primary_paste_terminal(t->app_name)) {
+        return PASTE_CHORD_SHIFT_INSERT;
+    }
+    if (t->is_terminal_tag || os_lin_is_terminal_app(t->app_id) || os_lin_is_terminal_app(t->app_name)) {
+        return PASTE_CHORD_CTRL_SHIFT_V;
+    }
+    return PASTE_CHORD_CTRL_V;
+}
+
 static inline PasteChord os_lin_active_app_paste_chord_for(bool is_image) {
     // Retry briefly if the compositor has not yet moved focus off Switchblade after hide.
     for (int attempt = 0; attempt < OS_LIN_FOCUS_RETRY_MAX; attempt++) {
-        char id[128] = { 0 };
-        char name[128] = { 0 };
-        if (!os_lin_active_app(id, sizeof(id), name, sizeof(name))) return PASTE_CHORD_CTRL_V;
-        if (!os_lin_is_self_app(id) && !os_lin_is_self_app(name)) {
-            return os_lin_paste_chord_for_app(id, name, is_image);
+        OsLinActiveTarget cur = { 0 };
+        if (os_lin_active_target(&cur)) {
+            if (!os_lin_target_is_self(&cur)) return os_lin_paste_chord_for_target(&cur, is_image);
+        } else {
+            char id[128] = { 0 }, name[128] = { 0 };
+            if (!os_lin_active_app(id, sizeof(id), name, sizeof(name))) return PASTE_CHORD_CTRL_V;
+            if (!os_lin_is_self_app(id) && !os_lin_is_self_app(name)) {
+                return os_lin_paste_chord_for_app(id, name, is_image);
+            }
         }
         if (attempt + 1 < OS_LIN_FOCUS_RETRY_MAX) os_lin_sleep_ns(OS_LIN_FOCUS_RETRY_NS);
     }
@@ -503,6 +523,7 @@ static inline PasteTool pick_paste_tool(void) {
             return PASTE_TOOL_NONE;
         }
         if (os_lin_has_cmd("wtype")) return PASTE_TOOL_WTYPE;
+        if (wm_hypr_socket_reachable()) return PASTE_TOOL_HYPRLAND;
         if (os_lin_has_cmd("ydotool")) return PASTE_TOOL_YDOTOOL;
         return PASTE_TOOL_NONE;
     }
@@ -513,7 +534,19 @@ static inline PasteTool pick_paste_tool(void) {
 
 // Inject `n` Left presses in chunks of OS_LIN_LEFT_KEY_CHUNK through the already-selected injector.
 // Bounded direct fork + execvp via gui2_linux_run_child: no /bin/sh, and one argv array stays on the stack.
+static inline bool os_lin_hypr_dispatch_paste(PasteChord chord, uint64_t addr) {
+    if (chord == PASTE_CHORD_SHIFT_INSERT) return wm_hypr_dispatch_key(addr, "SHIFT", "Insert");
+    if (chord == PASTE_CHORD_CTRL_SHIFT_V) return wm_hypr_dispatch_key(addr, "CTRL SHIFT", "V");
+    return wm_hypr_dispatch_key(addr, "CTRL", "V");
+}
+
 static inline void os_lin_inject_left_keys(uint64_t host, PasteTool tool, uint64_t n) {
+    if (tool == PASTE_TOOL_HYPRLAND) {
+        for (uint64_t i = 0; i < n; i++) {
+            if (gui2_linux_shell_is_headless(host) || !wm_hypr_dispatch_key(0uLL, "", "Left")) return;
+        }
+        return;
+    }
     while (n > 0uLL) {
         if (gui2_linux_shell_is_headless(host)) return;
         uint64_t chunk = n > OS_LIN_LEFT_KEY_CHUNK ? OS_LIN_LEFT_KEY_CHUNK : n;
@@ -564,8 +597,9 @@ static inline void *paste_dispatch_thread(void *arg) {
     if (job.writer_pid > 1) {
         write_ok = os_lin_wait_clip_writer_until(job.writer_pid, write_deadline_ns);
     }
-    if (gui2_linux_shell_is_headless(job.host)) { free(job.primary_text); return NULL; }
+    if (gui2_linux_shell_is_headless(job.host)) { os_lin_atspi_place_clear(&job.atspi_place); free(job.primary_text); return NULL; }
     if (!write_ok) {
+        os_lin_atspi_place_clear(&job.atspi_place);
         free(job.primary_text);
         fprintf(stderr, "switchblade: clipboard write failed or timed out; skipping paste\n");
         if (job.host != 0uLL) {
@@ -581,17 +615,27 @@ static inline void *paste_dispatch_thread(void *arg) {
     bool got_target = false;
     if (is_cosmic) {
         got_target = os_lin_wait_cosmic_focus_target(job.host, start_ns, write_deadline_ns, &cur);
-        if (gui2_linux_shell_is_headless(job.host)) { free(job.primary_text); return NULL; }
-        if (got_target) chord = os_lin_paste_chord_for_app(cur.app_id, cur.app_name, job.is_image);
+        if (gui2_linux_shell_is_headless(job.host)) { os_lin_atspi_place_clear(&job.atspi_place); free(job.primary_text); return NULL; }
+        if (got_target) chord = os_lin_paste_chord_for_target(&cur, job.is_image);
     } else {
         uint64_t now_ns = os_lin_mono_ns();
         if (now_ns < min_paste_ns) {
             os_lin_sleep_ns((long)(min_paste_ns - now_ns));
         }
-        if (gui2_linux_shell_is_headless(job.host)) { free(job.primary_text); return NULL; }
+        if (gui2_linux_shell_is_headless(job.host)) { os_lin_atspi_place_clear(&job.atspi_place); free(job.primary_text); return NULL; }
         if (job.has_pin) {
             got_target = os_lin_resolve_active_target(&cur);
-            if (got_target) chord = os_lin_paste_chord_for_app(cur.app_id, cur.app_name, job.is_image);
+            // If Switchblade itself is still focused on Hyprland after hiding, gently refocus
+            // the pinned window without warping the cursor (never steals focus from another app).
+            if (!got_target && job.pin_target.window_id != 0uLL && wm_hypr_socket_reachable()) {
+                OsLinActiveTarget probe = { 0 };
+                if (os_lin_active_target(&probe) && os_lin_target_is_self(&probe) &&
+                    wm_hypr_focus_window_quiet(job.pin_target.window_id)) {
+                    os_lin_sleep_ns(OS_LIN_FOCUS_RETRY_NS);
+                    got_target = os_lin_resolve_active_target(&cur);
+                }
+            }
+            if (got_target) chord = os_lin_paste_chord_for_target(&cur, job.is_image);
         } else {
             chord = os_lin_active_app_paste_chord_for(job.is_image);
         }
@@ -599,12 +643,29 @@ static inline void *paste_dispatch_thread(void *arg) {
     if (job.has_pin &&
         (!got_target || !job.pin_verify ||
          !job.pin_verify(&job.pin_target, &cur, job.pin_gen, job.pin_sel_seq))) {
+        os_lin_atspi_place_clear(&job.atspi_place);
         free(job.primary_text);
         fprintf(stderr, "switchblade: AI paste target changed or unverified; skipping paste\n");
         if (job.host != 0uLL && !gui2_linux_shell_is_headless(job.host)) {
             gui2_linux_shell_post_menu(job.host, SWITCHBLADE_MENU_PASTE_DISPATCHED, -job.ticket);
         }
         return NULL;
+    }
+    OsLinAtspiReplaceCtx atspi_ctx;
+    memset(&atspi_ctx, 0, sizeof(atspi_ctx));
+    if (job.has_pin && job.atspi_place.valid) {
+        OsLinAtspiPrepRes prep = os_lin_atspi_prepare_replace(&job.atspi_place, &atspi_ctx);
+        os_lin_atspi_place_clear(&job.atspi_place);
+        if (prep == OS_LIN_ATSPI_PREP_ABORT) {
+            free(job.primary_text);
+            fprintf(stderr, "switchblade: AI paste selection edited or lost; skipping paste\n");
+            if (job.host != 0uLL && !gui2_linux_shell_is_headless(job.host)) {
+                gui2_linux_shell_post_menu(job.host, SWITCHBLADE_MENU_PASTE_DISPATCHED, -job.ticket);
+            }
+            return NULL;
+        }
+    } else {
+        os_lin_atspi_place_clear(&job.atspi_place);
     }
     if (chord == PASTE_CHORD_SHIFT_INSERT) {
         if (!os_lin_write_primary_text(job.primary_text, job.primary_len, write_deadline_ns)) {
@@ -629,9 +690,18 @@ static inline void *paste_dispatch_thread(void *arg) {
     }
     free(job.primary_text);
 
-    char *argv[OS_LIN_PASTE_ARGV_CAP];
-    bool ok = os_lin_build_paste_chord_argv(job.tool, chord, argv, sizeof(argv) / sizeof(argv[0])) > 0 &&
-              os_lin_run_paste_cmd(argv);
+    bool ok = false;
+    if (job.tool == PASTE_TOOL_HYPRLAND) {
+        ok = os_lin_hypr_dispatch_paste(chord, cur.window_id);
+    } else {
+        char *argv[OS_LIN_PASTE_ARGV_CAP];
+        ok = os_lin_build_paste_chord_argv(job.tool, chord, argv, sizeof(argv) / sizeof(argv[0])) > 0 &&
+             os_lin_run_paste_cmd(argv);
+        if (!ok && job.tool == PASTE_TOOL_WTYPE && wm_hypr_socket_reachable()) {
+            ok = os_lin_hypr_dispatch_paste(chord, cur.window_id);
+        }
+    }
+    if (ok && atspi_ctx.active) os_lin_atspi_finish_replace(&atspi_ctx);
     if (ok && job.cursor_back > 0uLL && job.cursor_back <= OS_LIN_LEFT_KEYS_MAX) {
         os_lin_sleep_ns(OS_LIN_ARROW_DELAY_NS);
         os_lin_inject_left_keys(job.host, job.tool, job.cursor_back);
@@ -653,7 +723,8 @@ static inline uint64_t spawn_delayed_paste_ex(uint64_t host, PasteTool tool, uin
                                               size_t primary_len, bool is_image,
                                               const OsLinActiveTarget *pin_target,
                                               OsLinPinVerifyFn pin_verify,
-                                              uint64_t pin_gen, uint64_t pin_sel_seq) {
+                                              uint64_t pin_gen, uint64_t pin_sel_seq,
+                                              const OsLinAtspiPlace *atspi_place) {
     if (host == 0uLL || tool == PASTE_TOOL_NONE || (pin_target && !pin_verify)) {
         os_lin_kill_reap_child(writer_pid);
         return 0uLL;
@@ -677,6 +748,7 @@ static inline uint64_t spawn_delayed_paste_ex(uint64_t host, PasteTool tool, uin
         job->pin_gen = pin_gen;
         job->pin_sel_seq = pin_sel_seq;
     }
+    if (atspi_place && atspi_place->valid) (void)os_lin_atspi_place_clone(atspi_place, &job->atspi_place);
     if (primary_text && primary_len > 0u) {
         uint8_t *copy = (uint8_t *)malloc(primary_len);
         if (copy) {
@@ -687,6 +759,7 @@ static inline uint64_t spawn_delayed_paste_ex(uint64_t host, PasteTool tool, uin
     }
     pthread_t th;
     if (pthread_create(&th, NULL, paste_dispatch_thread, job) != 0) {
+        os_lin_atspi_place_clear(&job->atspi_place);
         free(job->primary_text);
         free(job);
         os_lin_kill_reap_child(writer_pid);
@@ -700,25 +773,26 @@ static inline uint64_t spawn_delayed_paste(uint64_t host, PasteTool tool, uint64
                                            pid_t writer_pid, const uint8_t *primary_text,
                                            size_t primary_len) {
     return spawn_delayed_paste_ex(host, tool, cursor_back, writer_pid, primary_text, primary_len,
-                                  false, NULL, NULL, 0u, 0u);
+                                  false, NULL, NULL, 0u, 0u, NULL);
 }
 
 static inline uint64_t spawn_delayed_pinned_paste(uint64_t host, PasteTool tool, pid_t writer_pid,
                                                   const uint8_t *primary_text, size_t primary_len,
                                                   const OsLinActiveTarget *pin_target,
                                                   OsLinPinVerifyFn pin_verify,
-                                                  uint64_t pin_gen, uint64_t pin_sel_seq) {
+                                                  uint64_t pin_gen, uint64_t pin_sel_seq,
+                                                  const OsLinAtspiPlace *atspi_place) {
     return spawn_delayed_paste_ex(host, tool, 0uLL, writer_pid, primary_text, primary_len,
-                                  false, pin_target, pin_verify, pin_gen, pin_sel_seq);
+                                  false, pin_target, pin_verify, pin_gen, pin_sel_seq, atspi_place);
 }
 
 static inline uint64_t spawn_delayed_ctrl_v(uint64_t host, PasteTool tool, uint64_t cursor_back,
                                             pid_t writer_pid) {
     return spawn_delayed_paste_ex(host, tool, cursor_back, writer_pid, NULL, 0u,
-                                  false, NULL, NULL, 0u, 0u);
+                                  false, NULL, NULL, 0u, 0u, NULL);
 }
 
 static inline uint64_t spawn_delayed_image_paste(uint64_t host, PasteTool tool, pid_t writer_pid) {
     return spawn_delayed_paste_ex(host, tool, 0uLL, writer_pid, NULL, 0u,
-                                  true, NULL, NULL, 0u, 0u);
+                                  true, NULL, NULL, 0u, 0u, NULL);
 }

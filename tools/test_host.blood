@@ -401,6 +401,8 @@ priv fn run_linux_in(cc_prog: str, work: str) needs { std.sys.Env, std.sys.Fs, s
         ["tests/scripts_trunc_linux_test.c", "libs/gui2/linux/os_linux.c", "libs/gui2/linux/os_linux_scripts.c", "-lpthread"])?
     run_suite_parts(cc, mut counts, "selection_linux_test",
         ["tests/selection_linux_test.c", "libs/gui2/linux/os_linux.c", "libs/gui2/linux/os_linux_clip.c", "libs/switchblade_host/mac/clip_blob_mem.c"], fl.wl_xcb, ["-lpthread"])?
+    run_suite_parts(cc, mut counts, "selection_atspi_linux_test",
+        ["tests/selection_atspi_linux_test.c", "libs/gui2/linux/os_linux.c", "libs/gui2/linux/os_linux_clip.c", "libs/gui2/linux/notify_linux.c", "libs/switchblade_host/mac/clip_blob_mem.c"], fl.wl_xcb, ["-ldl", "-lpthread"])?
     run_suite_parts(cc, mut counts, "sys_linux_test", [
         "tests/sys_linux_test.c", "libs/gui2/linux/os_linux_apps.c", "libs/gui2/linux/os_linux_procs.c",
         "libs/gui2/linux/os_linux_sysmon.c", "libs/gui2/linux/os_linux_wm.c", "libs/gui2/linux/watch_linux_scan.c",

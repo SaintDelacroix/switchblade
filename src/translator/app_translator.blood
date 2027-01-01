@@ -135,16 +135,16 @@ priv fn app_tr_stage_source(mut st: LauncherState, host: HostHandle, src: str, n
     }
 }
 
-/// Open Translate from a direct hotkey: on live macOS, capture the frontmost app's Accessibility
-/// selection while the panel is hidden (matching AI Commands) so apps that drop AX focus once the
-/// nonactivating panel becomes key still report their selection.
+/// Open Translate from a direct hotkey: on live macOS and Linux, capture the frontmost app's
+/// selection while the panel is hidden (matching AI Commands) so apps that drop focus once the
+/// panel becomes active still report their selection.
 priv fn app_tr_launch(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
     let was_hidden = !st.visible
     let was_standalone = was_hidden || st.panel.opened_via_hotkey
     st.live.translator.pending_open_seq = 0
     st.live.translator.pending_open_direct = false
     st.live.plugin.pending_launch = .None
-    let needs_capture = st.is_live() && st.platform.is_macos() &&
+    let needs_capture = st.is_live() && (st.platform.is_macos() || st.platform.is_linux()) &&
         (was_hidden || std.text.trim(st.input.context_sel).len() == 0)
     if needs_capture {
         let seq = host_ai_capture_selection(host)
