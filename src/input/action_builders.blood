@@ -350,11 +350,12 @@ priv fn build_quicklink_actions(takes_arg: bool) -> Vec<RowAction> {
 priv fn build_process_port_actions(port: u16) -> Vec<RowAction> {
     let acts: Vec<RowAction> = []
     if port > 0 {
-        acts.push(act_make(RowActionKind.OpenPortUrl, "Open http://localhost:$port", "safari", ""))
+        acts.push(act_make(RowActionKind.OpenPortUrl, "Open http://localhost:$port", "safari", "↵"))
         acts.push(act_make(RowActionKind.CopyCurl, "Copy curl localhost:$port", "terminal", ""))
     }
     let g_kill = acts.len()
-    acts.push(act_make(RowActionKind.KillTerm, "Quit Process (SIGTERM)", "xmark.circle", "↵"))
+    let quit_key = if port > 0 { "" } else { "↵" }
+    acts.push(act_make(RowActionKind.KillTerm, "Quit Process (SIGTERM)", "xmark.circle", quit_key))
     acts.push(act_make(RowActionKind.KillForce, "Force Kill (SIGKILL)", "bolt.slash.fill", "⌘↵"))
     act_mark_group(mut acts, g_kill)
     acts.push(act_with_divider(act_make(RowActionKind.CopyPid, "Copy PID", "number", "⌘⇧C")))
@@ -368,11 +369,18 @@ priv fn build_pane_actions() -> Vec<RowAction> {
     ]
 }
 
-priv fn build_root_clip_actions() -> Vec<RowAction> {
-    [
-        act_make(RowActionKind.PasteClip, "Paste", "doc.on.clipboard", "↵"),
-        act_make(RowActionKind.CopyResult, "Copy", "doc.on.doc", "⌘C"),
-    ]
+priv fn build_root_clip_actions(enter_action: ClipEnterAction) -> Vec<RowAction> {
+    if enter_action is ClipEnterAction.Copy {
+        [
+            act_make(RowActionKind.CopyResult, "Copy", "doc.on.doc", "↵"),
+            act_make(RowActionKind.PasteClip, "Paste", "doc.on.clipboard", ""),
+        ]
+    } else {
+        [
+            act_make(RowActionKind.PasteClip, "Paste", "doc.on.clipboard", "↵"),
+            act_make(RowActionKind.CopyResult, "Copy", "doc.on.doc", "⌘C"),
+        ]
+    }
 }
 
 priv fn build_transform_actions(pastes: bool) -> Vec<RowAction> {
