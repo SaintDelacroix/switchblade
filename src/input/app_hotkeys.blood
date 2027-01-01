@@ -90,6 +90,7 @@ priv fn system_action_view(act: SystemAction) -> Option<ViewMode> {
         SystemAction.OpenStorage => .Some(ViewMode.Storage)
         SystemAction.OpenWindows => Option<ViewMode>.Some(ViewMode.Windows)
         SystemAction.OpenMenuItems => Option<ViewMode>.Some(ViewMode.MenuItems)
+        SystemAction.OpenOmarchyMenu => Option<ViewMode>.Some(ViewMode.OmarchyMenu)
         SystemAction.OpenCalcHistory => Option<ViewMode>.Some(ViewMode.CalcHistory)
         SystemAction.OpenSchedule => Option<ViewMode>.Some(ViewMode.Schedule)
         SystemAction.OpenContacts => Option<ViewMode>.Some(ViewMode.Contacts)

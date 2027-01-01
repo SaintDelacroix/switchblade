@@ -145,6 +145,7 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
                 let item_id = st.rows[row_idx].plugin_item_id.clone()
                 app_plugin_inline_activate(mut st, host, uri, item_id, now_ns)
             }
+            DisplayRowKind.Omarchy => app_exec_root_omarchy_open(mut st, mut vs, host, row_idx, now_ns)
             _ => ()
         }
         RowActionKind.PluginAction { index } => if rkind is DisplayRowKind.PluginInline {
@@ -627,10 +628,12 @@ priv fn app_build_root_query_ctx(
         return RootQueryContext { now_s, tz_offset_s, platform, limit }
     }
     let has_calc_history = st.calc_history.items.len() > 0
+    let has_omarchy = st.live.omarchy.available
+    let omarchy_items = if has_omarchy { st.live.omarchy.items.clone() } else { [] }
     let q_trim = std.text.trim(query)
     if q_trim.len() == 0 {
         let selection = app_script_selection(st)
-        return RootQueryContext { now_s, tz_offset_s, platform, limit, has_calc_history, context_sel: selection }
+        return RootQueryContext { now_s, tz_offset_s, platform, limit, has_calc_history, has_omarchy, omarchy: omarchy_items, context_sel: selection }
     }
     let port_only = parse_port_query(query) is .Some
     let colon_port = port_only || (parse_any_colon_port(query) is .Some)
@@ -690,6 +693,8 @@ priv fn app_build_root_query_ctx(
         dt_memo: memo,
         crypto_in_flight: st.live.rates.crypto_in_flight,
         has_calc_history,
+        has_omarchy,
+        omarchy: omarchy_items,
         context_sel: app_script_selection(st),
         direct_path: if platform.is_windows() && st.overrides.files_in_search { win_resolve_direct_path_for_ctx(q_trim, st_user_home(st), st.redacts_private(), st.rt.win_env) } else { Option<DirectPathHit>.None },
     }

@@ -164,6 +164,7 @@ priv fn row_jewel_ink(row: DisplayRow) -> Ink {
         | DisplayRowKind.DateTime
         | DisplayRowKind.Dictionary
         | DisplayRowKind.Script
+        | DisplayRowKind.Omarchy
         | DisplayRowKind.Pane
         | DisplayRowKind.BrowserTab
         | DisplayRowKind.Bookmark
@@ -273,6 +274,13 @@ priv fn view_emit_row_icon(mut vs: LauncherViewState, row: DisplayRow, st: Launc
             view_layer_box(mut vs, inner, clip, layer, r_rad * 0.5, 0.5, color_from_srgb_u8(row.color_r, row.color_g, row.color_b, 1.0), vs.th.border(Border.Strong, State.Rest))
         } else {
             view_layer_box(mut vs, tile, clip, layer, r_rad, RULE_W, color_from_srgb_u8(row.color_r, row.color_g, row.color_b, row.color_a.to_f32() / 255.0), vs.th.border(Border.Strong, State.Rest))
+        }
+    } else if row.kind is DisplayRowKind.Omarchy {
+        let live_linux = st.platform.is_linux() && st.is_live()
+        if live_linux && row.omarchy_glyph.len() > 0 {
+            view_emit_omarchy_icon_tile(mut vs, rect, row.omarchy_glyph, glyph, true, is_sel, false, clip, layer)
+        } else {
+            view_emit_jewel_tile(mut vs, rect, clip, row_jewel_ink(row), glyph, is_sel, layer)
         }
     } else if row.kind is DisplayRowKind.Script {
         let icon_path = script_row_icon_path(row, st.catalog.scripts, vs.th.mode == Theme.Dark)

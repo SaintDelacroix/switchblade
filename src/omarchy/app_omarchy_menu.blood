@@ -1,0 +1,463 @@
+/// Application controller for native Omarchy Menu & Submenus (`ViewMode.OmarchyMenu` + Root
+/// integration): live JSONC/i18n loading, batched guard and dynamic provider evaluation, submenu
+/// drill-down stack, two-step confirmation for destructive session actions, and detached launch.
+namespace switchblade
+
+priv const OMARCHY_REFRESH_TTL_S: i64 = 30
+priv const OMARCHY_GUARD_TIMEOUT_MS: u64 = 15000
+priv const OMARCHY_PROVIDER_TIMEOUT_MS: u64 = 10000
+priv const OMARCHY_KEYBINDINGS_TIMEOUT_MS: u64 = 5000
+
+/// Selected Omarchy item in the active menu view, copied out before mutating state.
+priv fn omarchy_selected_item(m: OmarchyMenuState, selected: u64) -> Option<OmarchyMenuItem> {
+    if selected < m.filtered.len() {
+        let idx = m.filtered[selected]
+        if idx < m.items.len() { return .Some(m.items[idx].clone()) }
+    }
+    .None
+}
+
+/// Resolve the Omarchy install root (`omarchy_path` when absolute, else `/usr/share/omarchy`).
+priv fn omarchy_install_root(env_path: str) -> str {
+    let t = trim_trailing_slash(std.text.trim(env_path))
+    if t.len() > 0 && t.byte(0) == '/' { t } else { "/usr/share/omarchy" }
+}
+
+/// Validate a two- or three-letter language code with optional `-XX` region tag (`en`, `fr-CA`).
+priv fn omarchy_valid_lang(raw: str) -> str {
+    let s = std.text.trim(raw)
+    let n = s.len()
+    if n < 2 || n > 6 { return "en" }
+    let dash: u64 = n
+    for i: u64 in 0..n {
+        if s.byte(i) == '-' {
+            dash = i
+            break ()
+        }
+    }
+    if dash != 2 && dash != 3 { return "en" }
+    for i: u64 in 0..dash {
+        let b = s.byte(i)
+        if b < 'a' || b > 'z' { return "en" }
+    }
+    if dash < n {
+        if n - dash != 3 { return "en" }
+        for i: u64 in (dash + 1)..n {
+            let b = s.byte(i)
+            if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')) { return "en" }
+        }
+    }
+    s.clone()
+}
+
+priv fn omarchy_read_text_opt(path: str) -> str needs { std.sys.Fs } {
+    if path.len() == 0 { return "" }
+    match theme_read_path(path) {
+        ConfigRead.Text { text } => text
+        ConfigRead.Missing | ConfigRead.Failed => ""
+    }
+}
+
+/// Directory and environment roots used to locate Omarchy's shipped menu, extensions, and i18n.
+pub struct OmarchyPaths {
+    pub user_home: str = ""
+    pub xdg_config_home: str = ""
+    pub omarchy_path: str = ""
+    pub omarchy_lang_file: str = ""
+}
+
+priv fn omarchy_paths_from_state(st: LauncherState) -> OmarchyPaths {
+    OmarchyPaths {
+        user_home: st_user_home(st),
+        xdg_config_home: st.rt.xdg_config_home.clone(),
+        omarchy_path: st.rt.omarchy_path.clone(),
+        omarchy_lang_file: st.rt.omarchy_lang_file.clone(),
+    }
+}
+
+/// Read shipped `omarchy-menu.jsonc`, user extension `omarchy-menu.jsonc`, and localized `menu.json`.
+priv fn omarchy_read_files_live(paths: OmarchyPaths) -> OmarchyMenuFiles needs { std.sys.Fs } {
+    let root = omarchy_install_root(paths.omarchy_path)
+    let menu_jsonc = omarchy_read_text_opt("$root/default/omarchy/omarchy-menu.jsonc")
+    if menu_jsonc.len() == 0 { return OmarchyMenuFiles {} }
+    let cfg_base = theme_xdg_base(paths.xdg_config_home, paths.user_home, ".config")
+    let own_jsonc = if cfg_base.len() > 0 {
+        omarchy_read_text_opt("$cfg_base/omarchy/extensions/omarchy-menu.jsonc")
+    } else {
+        ""
+    }
+    let trimmed_lang = std.text.trim(paths.omarchy_lang_file)
+    let lang_path = if trimmed_lang.len() > 0 && trimmed_lang.byte(0) == '/' {
+        trimmed_lang
+    } else if cfg_base.len() > 0 {
+        "$cfg_base/omarchy/language"
+    } else {
+        ""
+    }
+    let lang = omarchy_valid_lang(omarchy_read_text_opt(lang_path))
+    let words_json = omarchy_read_text_opt("$root/default/i18n/$lang/menu.json")
+    OmarchyMenuFiles { menu_jsonc, own_jsonc, words_json }
+}
+
+/// Fast static load at Linux boot (file reads only, zero subprocesses) so Omarchy availability
+/// and menu entries are ready immediately without delaying startup.
+priv fn omarchy_load_static(paths: OmarchyPaths) -> OmarchyMenuState needs { std.sys.Fs } {
+    let files = omarchy_read_files_live(paths)
+    if files.menu_jsonc.len() == 0 {
+        return OmarchyMenuState { status: OmarchyMenuStatus.Unavailable, available: false }
+    }
+    let (items, root_label) = omarchy_merge_sources(files)
+    if items.len() == 0 {
+        return OmarchyMenuState { status: OmarchyMenuStatus.Empty, available: true }
+    }
+    omarchy_build_state(items, root_label, OmarchyGuardResults {}, Map.new(), false)
+}
+
+/// Full live load: reads menu files, runs the batched guard script and dynamic providers through
+/// `Shell.run_process_capture`, and rebuilds the pruned menu tree while preserving valid navigation.
+priv fn omarchy_refresh_live(mut m: OmarchyMenuState, paths: OmarchyPaths, query: str, now_s: i64) needs { Shell, std.sys.Fs } {
+    let prev_menu = m.current_menu.clone()
+    let prev_stack = m.nav_stack.clone()
+    let files = omarchy_read_files_live(paths)
+    if files.menu_jsonc.len() == 0 {
+        m.status = OmarchyMenuStatus.Unavailable
+        m.available = false
+        m.items = []
+        m.id_index = Map.new()
+        m.filtered = []
+        m.current_menu = OMARCHY_ROOT_ID
+        m.nav_stack = []
+        return ()
+    }
+    let (merged, root_label) = omarchy_merge_sources(files)
+    if merged.len() == 0 {
+        m.status = OmarchyMenuStatus.Empty
+        m.available = true
+        m.items = []
+        m.id_index = Map.new()
+        m.filtered = []
+        return ()
+    }
+    let gscript = omarchy_guard_script(merged)
+    let guards = if gscript.len() > 0 {
+        match Shell.run_process_capture("bash", ["-lc", gscript], OMARCHY_GUARD_TIMEOUT_MS) {
+            .Some(out) => omarchy_parse_guards(out)
+            .None => OmarchyGuardResults {}
+        }
+    } else {
+        OmarchyGuardResults {}
+    }
+    let providers: Map<str, str> = Map.new()
+    for it in merged {
+        if it.provider.len() == 0 { continue }
+        let pscript = omarchy_provider_script(it.provider)
+        if pscript.len() == 0 { continue }
+        if Shell.run_process_capture("bash", ["-lc", pscript], OMARCHY_PROVIDER_TIMEOUT_MS) is .Some(pout) {
+            providers.insert(it.id.clone(), pout)
+        }
+    }
+    let next = omarchy_build_state(merged, root_label, guards, providers, true)
+    if Shell.run_process_capture("omarchy-menu-keybindings", ["--records"], OMARCHY_KEYBINDINGS_TIMEOUT_MS) is .Some(kb_raw) {
+        omarchy_apply_keybindings(mut next, omarchy_parse_keybindings(kb_raw))
+    }
+    next.fetched_s = now_s
+    if prev_menu != OMARCHY_ROOT_ID && next.id_index.contains_str(prev_menu) {
+        next.current_menu = prev_menu
+        let kept_stack: Vec<OmarchyNavFrame> = []
+        for frame in prev_stack {
+            if frame.menu_id == OMARCHY_ROOT_ID || next.id_index.contains_str(frame.menu_id) {
+                kept_stack.push(frame.clone())
+            }
+        }
+        next.nav_stack = kept_stack
+    }
+    next.filtered = omarchy_filter_items(next, query)
+    m = next
+}
+
+/// Refresh `st.live.omarchy` for the active run mode: synthetic/demo loads `OmarchyMenuState.demo()`,
+/// live Linux reloads when forced, un-evaluated, or past `OMARCHY_REFRESH_TTL_S`.
+priv fn app_omarchy_refresh(mut st: LauncherState, force: bool, now_s: i64) needs { Shell, std.sys.Fs } {
+    if !st.is_live() {
+        let prev_menu = st.live.omarchy.current_menu.clone()
+        let prev_stack = st.live.omarchy.nav_stack.clone()
+        if force || !(st.live.omarchy.status is OmarchyMenuStatus.Ready) {
+            let d = OmarchyMenuState.demo()
+            if prev_menu != OMARCHY_ROOT_ID && d.id_index.contains_str(prev_menu) {
+                d.current_menu = prev_menu
+                d.nav_stack = prev_stack
+            }
+            st.live.omarchy = d
+        }
+        st.live.omarchy.filtered = omarchy_filter_items(st.live.omarchy, if st.mode is ViewMode.OmarchyMenu { st.query.clone() } else { "" })
+        return ()
+    }
+    if !st.platform.is_linux() {
+        st.live.omarchy.status = OmarchyMenuStatus.Unavailable
+        st.live.omarchy.available = false
+        return ()
+    }
+    let stale = !st.live.omarchy.guards_evaluated || now_s < st.live.omarchy.fetched_s || now_s - st.live.omarchy.fetched_s >= OMARCHY_REFRESH_TTL_S
+    if !force && !stale && (st.live.omarchy.status is OmarchyMenuStatus.Ready) {
+        if st.mode is ViewMode.OmarchyMenu {
+            st.live.omarchy.filtered = omarchy_filter_items(st.live.omarchy, st.query)
+        }
+        return ()
+    }
+    let q = if st.mode is ViewMode.OmarchyMenu { st.query.clone() } else { "" }
+    omarchy_refresh_live(mut st.live.omarchy, omarchy_paths_from_state(st), q, now_s)
+}
+
+/// Prepare `st.live.omarchy` on entering `ViewMode.OmarchyMenu` without requiring `std.sys.Fs`:
+/// synthetic runs load `OmarchyMenuState.demo()`, live runs keep their current tree and schedule
+/// a post-summon guard/provider refresh when stale.
+priv fn app_omarchy_on_enter(mut st: LauncherState, now_s: i64) {
+    st.live.omarchy.current_menu = OMARCHY_ROOT_ID
+    st.live.omarchy.nav_stack = []
+    if !st.is_live() {
+        if !(st.live.omarchy.status is OmarchyMenuStatus.Ready) {
+            st.live.omarchy = OmarchyMenuState.demo()
+        }
+        st.live.omarchy.filtered = omarchy_filter_items(st.live.omarchy, st.query)
+        return ()
+    }
+    if !st.platform.is_linux() {
+        st.live.omarchy.status = OmarchyMenuStatus.Unavailable
+        st.live.omarchy.available = false
+        st.live.omarchy.filtered = []
+        return ()
+    }
+    st.live.omarchy.filtered = omarchy_filter_items(st.live.omarchy, st.query)
+    let stale = !st.live.omarchy.guards_evaluated || now_s < st.live.omarchy.fetched_s || now_s - st.live.omarchy.fetched_s >= OMARCHY_REFRESH_TTL_S
+    if stale { st.panel.pending_summon_refresh = true }
+}
+
+/// Post-summon live refresh for Omarchy Menu (runs after frame 0 so summon stays instant).
+priv fn app_omarchy_post_summon(mut st: LauncherState, now_s: i64) -> bool needs { Shell, std.sys.Fs } {
+    if !st.is_live() || !st.platform.is_linux() { return false }
+    if !st.live.omarchy.available && !(st.mode is ViewMode.OmarchyMenu) { return false }
+    let stale = !st.live.omarchy.guards_evaluated || now_s < st.live.omarchy.fetched_s || now_s - st.live.omarchy.fetched_s >= OMARCHY_REFRESH_TTL_S
+    if !stale { return false }
+    let before_n = st.live.omarchy.items.len()
+    let before_root_sc = st.live.omarchy.root_shortcut.clone()
+    let was_eval = st.live.omarchy.guards_evaluated
+    let q = if st.mode is ViewMode.OmarchyMenu { st.query.clone() } else { "" }
+    omarchy_refresh_live(mut st.live.omarchy, omarchy_paths_from_state(st), q, now_s)
+    !was_eval || st.live.omarchy.items.len() != before_n || st.live.omarchy.root_shortcut != before_root_sc
+}
+
+/// True when `id` is armed for two-step confirmation and within `CONFIRM_ARM_TTL_NS`.
+priv fn app_is_omarchy_confirm_armed(st: LauncherState, id: str, now_ns: u64) -> bool {
+    if st.overlay.confirm_omarchy is .Some(armed) && armed == id {
+        st.overlay.confirm_until_ns > 0 && now_ns <= st.overlay.confirm_until_ns
+    } else {
+        false
+    }
+}
+
+/// Arm a destructive Omarchy session item, or consume an existing arm. Returns true when this
+/// press only armed the confirmation.
+priv fn app_try_arm_omarchy_confirm(mut st: LauncherState, id: str, label: str, now_ns: u64) -> bool {
+    st.overlay.confirm_action = Option<SystemAction>.None
+    st.overlay.confirm_kill = Option<PendingPortKill>.None
+    st.overlay.confirm_script = Option<str>.None
+    st.overlay.confirm_plugin = Option<PendingInlinePluginConfirm>.None
+    st.overlay.confirm_clear_clips = Option<u64>.None
+    if app_is_omarchy_confirm_armed(st, id, now_ns) {
+        st.overlay.confirm_omarchy = Option<str>.None
+        st.overlay.confirm_until_ns = 0
+        app_clear_toast(mut st)
+        return false
+    }
+    st.overlay.confirm_omarchy = Option<str>.Some(id.clone())
+    st.overlay.confirm_until_ns = now_ns + CONFIRM_ARM_TTL_NS
+    let key = if st.platform.is_windows() { "Enter" } else { "↵" }
+    app_set_toast(mut st, "Press $key again to $label", now_ns)
+    true
+}
+
+/// Execute an Omarchy action detached via `setsid` and `bash -lc`, passing the action string as
+/// `$1` so it is never re-parsed by the outer `/bin/sh`.
+priv fn omarchy_launch_action_cmd(action: str) -> bool needs { Shell } {
+    if action.len() == 0 { return false }
+    Shell.run_process("/bin/sh", [
+        "-c",
+        "exec setsid -f env -u MALLOC_CONF bash -lc \"$$1\" </dev/null >/dev/null 2>&1",
+        "_",
+        action.clone(),
+    ])
+}
+
+/// Drill into `target_menu_id`, saving the current submenu frame on `nav_stack`.
+priv fn app_omarchy_enter_submenu(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, target_menu_id: str) needs { Panel } {
+    let _ = app_clear_system_confirm(mut st)
+    st.live.omarchy.nav_stack.push(OmarchyNavFrame {
+        menu_id: st.live.omarchy.current_menu.clone(),
+        query: st.query.clone(),
+        selected: st.selected,
+        scroll_y: st.scroll_y,
+    })
+    st.live.omarchy.current_menu = target_menu_id.clone()
+    app_set_query_plain(mut st, "")
+    app_sync_query_metrics(mut st, host)
+    st.live.omarchy.filtered = omarchy_filter_items(st.live.omarchy, "")
+    st.selected = 0
+    st.scroll_y = 0.0
+    vs.hover_row = .None
+    LauncherViewState.snap_selection(mut vs)
+    st.dirty = true
+}
+
+/// Pop one submenu level if nested; returns true when handled inside `ViewMode.OmarchyMenu`.
+priv fn app_omarchy_pop_submenu(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle) -> bool needs { Panel } {
+    let _ = app_clear_system_confirm(mut st)
+    let frame = match (try st.live.omarchy.nav_stack.pop()).ok() {
+        .Some(f) => f
+        .None => return false
+    }
+    st.live.omarchy.current_menu = frame.menu_id
+    app_set_query_plain(mut st, frame.query)
+    app_sync_query_metrics(mut st, host)
+    st.live.omarchy.filtered = omarchy_filter_items(st.live.omarchy, st.query)
+    let cnt = st.live.omarchy.filtered.len()
+    st.selected = if cnt == 0 { 0 } else { std.num.min(frame.selected, cnt - 1) }
+    st.scroll_y = omarchy_list_viewport(cnt).reveal(frame.scroll_y, st.selected)
+    vs.hover_row = .None
+    LauncherViewState.snap_selection(mut vs)
+    st.dirty = true
+    true
+}
+
+/// Back from Omarchy Menu: pop a submenu first, otherwise return to parent Switchblade Root.
+priv fn app_back_omarchy(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, from_escape: bool) needs { AppServices, std.sys.Clock } {
+    if app_omarchy_pop_submenu(mut st, mut vs, host) { return () }
+    if from_escape { app_escape_to_root(mut st, mut vs, host) } else { app_back_to_root(mut st, mut vs, host) }
+}
+
+/// Open `ViewMode.OmarchyMenu` directly at a specific submenu (used when selecting an Omarchy
+/// submenu directly from Switchblade Root search).
+priv fn app_open_omarchy_submenu_from_root(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, menu_id: str) needs { AppServices, std.sys.Clock } {
+    app_enter_mode(mut st, mut vs, host, ViewMode.OmarchyMenu)
+    if !(st.mode is ViewMode.OmarchyMenu) { return () }
+    if menu_id.len() > 0 && menu_id != OMARCHY_ROOT_ID && st.live.omarchy.id_index.contains_str(menu_id) {
+        st.live.omarchy.nav_stack = []
+        st.live.omarchy.current_menu = menu_id.clone()
+        st.live.omarchy.filtered = omarchy_filter_items(st.live.omarchy, "")
+        st.selected = 0
+        st.scroll_y = 0.0
+        st.dirty = true
+    }
+}
+
+/// Execute an Omarchy item (open submenu/link, or confirm & run action). Used both inside
+/// `ViewMode.OmarchyMenu` and when activating an Omarchy row directly from Root search.
+priv fn app_omarchy_activate_item(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, item: OmarchyMenuItem, from_root: bool, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    if item.disabled {
+        app_set_toast(mut st, "${item.label} is already installed", now_ns)
+        return ()
+    }
+    match item.kind {
+        OmarchyItemKind.Menu => {
+            if from_root {
+                UsageStore.record_launch(mut st.catalog.usage, omarchy_uri_key(item.id), st.query, now_epoch_s())
+                save_usage_store(st.home, st.catalog.usage)
+                app_open_omarchy_submenu_from_root(mut st, mut vs, host, item.id)
+            } else {
+                app_omarchy_enter_submenu(mut st, mut vs, host, item.id)
+            }
+        }
+        OmarchyItemKind.Link => {
+            let tgt = if item.target.len() > 0 { item.target.clone() } else { item.id.clone() }
+            if from_root {
+                UsageStore.record_launch(mut st.catalog.usage, omarchy_uri_key(item.id), st.query, now_epoch_s())
+                save_usage_store(st.home, st.catalog.usage)
+                app_open_omarchy_submenu_from_root(mut st, mut vs, host, tgt)
+            } else {
+                app_omarchy_enter_submenu(mut st, mut vs, host, tgt)
+            }
+        }
+        OmarchyItemKind.Action => {
+            if item.confirm && app_try_arm_omarchy_confirm(mut st, item.id, item.label, now_ns) {
+                return ()
+            }
+            if !st.is_live() {
+                app_set_toast(mut st, "Ran ${item.label}", now_ns)
+                return ()
+            }
+            if omarchy_launch_action_cmd(item.action) {
+                let uri = omarchy_uri_key(item.id)
+                app_record_and_hide(mut st, host, uri, true)
+                st.live.omarchy.guards_evaluated = false
+            } else {
+                app_set_toast(mut st, "Couldn't run ${item.label}", now_ns)
+            }
+        }
+    }
+}
+
+/// Activate an Omarchy item row from Root search by its `omarchy:<id>` URI key.
+priv fn app_exec_root_omarchy_open(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, row_idx: u64, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    let uri = st.rows[row_idx].uri_key
+    if !std.text.starts_with(uri, OMARCHY_URI_PREFIX) { return () }
+    let id = uri[OMARCHY_URI_PREFIX.len()..uri.len()]
+    let idx = st.live.omarchy.id_index.lookup_str(id) ?? {
+        app_set_toast(mut st, "Omarchy menu item unavailable", now_ns)
+        return ()
+    }
+    let item = st.live.omarchy.items[idx].clone()
+    app_omarchy_activate_item(mut st, mut vs, host, item, true, now_ns)
+}
+
+/// Activate the currently selected row inside `ViewMode.OmarchyMenu`.
+priv fn app_omarchy_activate_selected(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    match omarchy_selected_item(st.live.omarchy, st.selected) {
+        .None => ()
+        .Some(item) => app_omarchy_activate_item(mut st, mut vs, host, item, false, now_ns)
+    }
+}
+
+/// Force-reload Omarchy menu files, guards, and dynamic providers (`⌘R` / Actions › Refresh).
+priv fn app_refresh_omarchy_menu(mut st: LauncherState, now_ns: u64) needs { Shell, std.sys.Fs, std.sys.Clock } {
+    let _ = app_clear_system_confirm(mut st)
+    app_omarchy_refresh(mut st, true, now_epoch_s())
+    let cnt = st.live.omarchy.filtered.len()
+    if cnt == 0 {
+        st.selected = 0
+        st.scroll_y = 0.0
+    } else if st.selected >= cnt {
+        st.selected = cnt - 1
+        st.scroll_y = omarchy_list_viewport(cnt).reveal(st.scroll_y, st.selected)
+    }
+    app_set_toast(mut st, "Refreshed Omarchy menu", now_ns)
+    st.dirty = true
+}
+
+/// Handle keyboard navigation inside `ViewMode.OmarchyMenu`.
+priv fn app_omarchy_handle_key(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, key: u32, mods: KeyMods, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock } {
+    if mods.cmd && key == 'r' {
+        app_refresh_omarchy_menu(mut st, now_ns)
+    } else if key == KEY_RETURN {
+        app_omarchy_activate_selected(mut st, mut vs, host, now_ns)
+    } else if st.query.len() == 0 && !mods.cmd && !mods.ctrl && !mods.alt && key == KEY_RIGHT {
+        if omarchy_selected_item(st.live.omarchy, st.selected) is .Some(it) && !(it.kind is OmarchyItemKind.Action) {
+            app_omarchy_activate_item(mut st, mut vs, host, it, false, now_ns)
+        }
+    } else {
+        let prev = st.selected
+        app_step_list(mut st, mut vs, omarchy_list_viewport(st.live.omarchy.filtered.len()), key, mods, now_ns)
+        if st.selected != prev { let _ = app_clear_system_confirm(mut st) }
+    }
+}
+
+/// Handle pointer clicks inside `ViewMode.OmarchyMenu` (breadcrumb pill or list rows).
+priv fn app_omarchy_handle_click(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, px: f32, py: f32, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    if st.live.omarchy.nav_stack.len() > 0 && hit_test_omarchy_back_pill(px, py, omarchy_menu_breadcrumb(st.live.omarchy, st.live.omarchy.current_menu)) {
+        let _ = app_omarchy_pop_submenu(mut st, mut vs, host)
+        return ()
+    }
+    if hit_test_omarchy_row(px, py, st.scroll_y, st.live.omarchy.filtered.len()) is .Some(row) {
+        if row != st.selected { let _ = app_clear_system_confirm(mut st) }
+        st.selected = row
+        app_omarchy_activate_selected(mut st, mut vs, host, now_ns)
+    }
+}

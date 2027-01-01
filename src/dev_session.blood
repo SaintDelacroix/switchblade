@@ -248,6 +248,7 @@ priv fn mode_row_count(st: LauncherState) -> u64 {
         ViewMode.Storage => if st.storage.cleanup.reviewing { st.storage.cleanup.marks.len() } else { st.storage.page.visible.len() }
         ViewMode.Windows => st.live.windows.filtered.len()
         ViewMode.MenuItems => st.live.menu_items.filtered.len()
+        ViewMode.OmarchyMenu => st.live.omarchy.filtered.len()
         ViewMode.CalcHistory => st.calc_history.filtered.len()
         ViewMode.Contacts => st.live.contacts.filtered.len()
         ViewMode.AppIcon => 5

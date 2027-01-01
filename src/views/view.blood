@@ -299,11 +299,8 @@ priv fn view_emit_root_row(
     let meta_l: f32 = if show_cmd_num {
         let slot_lbl = "⌘${row_idx + 1}"
         let badge_l = view_emit_mini_keycaps(mut vs, right_edge, line_y + 9.0, slot_lbl, list_clip, layer, is_sel)
-        if row_takes_hotkey(row) && OverrideStore.get_hotkey(st.overrides, row.uri_key) is .Some(hk) {
-            view_emit_mini_keycaps(mut vs, badge_l - 10.0, line_y + 9.0, app_hotkey_label(st, hk.label), list_clip, layer, is_sel)
-        } else {
-            badge_l - 10.0
-        }
+        let hk_lbl = root_row_hotkey_label(st, row)
+        if hk_lbl.len() > 0 { view_emit_mini_keycaps(mut vs, badge_l - 10.0, line_y + 9.0, hk_lbl, list_clip, layer, is_sel) } else { badge_l - 10.0 }
     } else {
         let show_kind = root_row_show_kind_label(row, hide_row_types)
         let kind_w: f32 = if show_kind { view_text_w(row.kind_label, TYPE_UI, 0) } else { 0.0 }
@@ -323,11 +320,8 @@ priv fn view_emit_root_row(
         }
         let right_taken = kind_w + pin_w
         let hk_right = if right_taken > 0.0 { right_edge - right_taken - 10.0 } else { right_edge }
-        if row_takes_hotkey(row) && OverrideStore.get_hotkey(st.overrides, row.uri_key) is .Some(hk) {
-            view_emit_mini_keycaps(mut vs, hk_right, line_y + 9.0, app_hotkey_label(st, hk.label), list_clip, layer, is_sel)
-        } else {
-            hk_right
-        }
+        let hk_lbl = root_row_hotkey_label(st, row)
+        if hk_lbl.len() > 0 { view_emit_mini_keycaps(mut vs, hk_right, line_y + 9.0, hk_lbl, list_clip, layer, is_sel) } else { hk_right }
     }
     let show_sub = root_row_show_subtitle(row, hide_row_types)
     let (end, tagged, sub_dup, sub_w): (f32, bool, bool, f32) = if row.answer_from.len() > 0 || row_is_answer(row) {
@@ -696,6 +690,14 @@ priv fn render_launcher(
         }
         ViewMode.MenuItems => {
             render_menu_items_view(mut vs, st.panel.glass, st.live.menu_items, st.query, st.input.query_w, st.selected, sy, options, st.overlay.actions, st.overlay.toast, full_clip)
+            false
+        }
+        ViewMode.OmarchyMenu => {
+            let confirm_armed = match omarchy_selected_item(st.live.omarchy, st.selected) {
+                .Some(it) => app_is_omarchy_confirm_armed(st, it.id, t_ns)
+                .None => false
+            }
+            render_omarchy_menu_view(mut vs, st.panel.glass, st.live.omarchy, st.query, st.input.query_w, st.selected, sy, options, st.overlay.actions, st.overlay.toast, confirm_armed, full_clip)
             false
         }
         ViewMode.CalcHistory => {

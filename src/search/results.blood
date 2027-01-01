@@ -29,6 +29,7 @@ pub enum DisplayRowKind {
     Snippet,
     Script,
     Extension,
+    Omarchy,
     PluginInline,
     Pane,
     Clipboard,
@@ -72,6 +73,9 @@ pub struct DisplayRow {
     pub ext_tint: ExtTint = ExtTint.Accent
     pub ext_takes_arg: bool = false
     pub ext_arg_optional: bool = false
+    pub omarchy_opens: bool = false
+    pub omarchy_glyph: str = ""
+    pub omarchy_shortcut: str = ""
     pub plugin_uri: str = ""
     pub plugin_item_id: str = ""
     pub plugin_completion: str = ""
@@ -120,6 +124,8 @@ pub struct RootQueryContext {
     pub dt_memo: DevToolMemo = DevToolMemo {}
     pub crypto_in_flight: bool = false
     pub has_calc_history: bool = false
+    pub has_omarchy: bool = false
+    pub omarchy: Vec<OmarchyMenuItem> = []
     pub context_sel: str = ""
     pub oc_sessions: Vec<OpenCodeSession> = []
     pub exts: Vec<ExtCmd> = []
@@ -207,6 +213,7 @@ priv fn res_build_empty_suggestions(
         suggest_root_snippets(mut out, snippets, usage, overrides, ctx)
         suggest_root_scripts(mut out, scripts, usage, overrides, ctx)
         suggest_root_extensions(mut out, exts, usage, overrides, ctx)
+        suggest_root_omarchy(mut out, ctx.omarchy, usage, overrides, ctx)
         suggest_root_panes(mut out, panes, usage, overrides, ctx)
         suggest_root_settings(mut out, usage, overrides, ctx)
         if overrides.files_in_search {
@@ -513,6 +520,7 @@ priv fn build_root_rows_borrowed(
         catalog_hits = catalog_hits + rank_root_snippets(mut ranked, snippets, usage, overrides, q_trim, q_low, terms, min_lex, ctx)
         catalog_hits = catalog_hits + rank_root_scripts(mut ranked, scripts, usage, overrides, q_low, terms, min_lex, ctx)
         catalog_hits = catalog_hits + rank_root_extensions(mut ranked, exts, usage, overrides, q_low, terms, min_lex, ctx)
+        catalog_hits = catalog_hits + rank_root_omarchy(mut ranked, ctx.omarchy, usage, overrides, q_low, terms, min_lex, ctx)
         catalog_hits = catalog_hits + rank_root_panes_with(mut ranked, panes, usage, overrides, q_low, terms, min_lex, ctx)
         catalog_hits = catalog_hits + rank_root_settings(mut ranked, usage, overrides, q_low, terms, min_lex, ctx)
     }
@@ -643,6 +651,7 @@ priv fn row_can_hide(row: DisplayRow) -> bool {
         DisplayRowKind.Entry => true
         DisplayRowKind.Command => cmd_key_is_builtin_manageable(row.uri_key) && !cmd_key_is_protected_from_hide(row.uri_key)
         DisplayRowKind.Pane => pane_key_is_manageable(row.uri_key) && !cmd_key_is_protected_from_hide(row.uri_key)
+        DisplayRowKind.Omarchy => true
         _ => false
     }
 }
@@ -654,7 +663,7 @@ priv fn row_can_pin(row: DisplayRow) -> bool {
     match row.kind {
         DisplayRowKind.App => row.app_lifecycle is .None
         DisplayRowKind.Command => row.uri_key != DIRECT_PATH_URI_KEY && row.uri_key != WHATS_NEW_NOTICE_URI_KEY && !row_is_typed_url(row)
-        DisplayRowKind.Entry | DisplayRowKind.Quicklink | DisplayRowKind.Snippet | DisplayRowKind.Script | DisplayRowKind.Extension | DisplayRowKind.Pane => true
+        DisplayRowKind.Entry | DisplayRowKind.Quicklink | DisplayRowKind.Snippet | DisplayRowKind.Script | DisplayRowKind.Extension | DisplayRowKind.Omarchy | DisplayRowKind.Pane => true
         DisplayRowKind.Calc | DisplayRowKind.Convert | DisplayRowKind.Stock | DisplayRowKind.Color | DisplayRowKind.DateTime | DisplayRowKind.Dictionary | DisplayRowKind.Timer | DisplayRowKind.BrowserTab | DisplayRowKind.Bookmark | DisplayRowKind.SshHost | DisplayRowKind.RecentProject | DisplayRowKind.Process | DisplayRowKind.Emoji | DisplayRowKind.Clipboard | DisplayRowKind.Transform | DisplayRowKind.OpenCodeSession | DisplayRowKind.CalendarCreate | DisplayRowKind.Contact | DisplayRowKind.PluginInline => false
     }
 }
@@ -704,6 +713,7 @@ priv fn build_actions_for_row(
         DisplayRowKind.Snippet => build_snippet_row_actions()
         DisplayRowKind.Script => build_script_row_actions(ScriptRowSpec { takes_arg: row.script_takes_arg, has_selection: row.script_has_sel })
         DisplayRowKind.Extension => build_ext_row_actions(row.ext_arg_mode())
+        DisplayRowKind.Omarchy => [act_make(RowActionKind.Open, if row.omarchy_opens { "Open Submenu" } else { "Run Command" }, if row.omarchy_opens { "chevron.right" } else { "play.fill" }, "↵")]
         DisplayRowKind.PluginInline => []
         DisplayRowKind.Pane => if row.setting_row is .Some { build_switchblade_setting_actions() } else { build_pane_actions() }
         DisplayRowKind.Clipboard => build_root_clip_actions(overrides.clip_enter_action)
@@ -773,6 +783,7 @@ priv fn row_primary_label(row: DisplayRow) -> str {
         DisplayRowKind.Command => if row.ask_prompt.len() > 0 { "Ask" } else if row.run_label.len() > 0 { row.run_label.clone() } else { "Run" }
         DisplayRowKind.Script => "Run"
         DisplayRowKind.Extension => if row.ext_takes_arg && !row.ext_arg_optional { "Arguments" } else { "Run" }
+        DisplayRowKind.Omarchy => if row.omarchy_opens { "Open" } else { "Run" }
         DisplayRowKind.PluginInline => if row.run_label.len() > 0 { row.run_label.clone() } else { "Run" }
         DisplayRowKind.Snippet | DisplayRowKind.Clipboard => "Paste"
         DisplayRowKind.Transform => if row_transform_pastes(row) { "Paste" } else { "Copy" }

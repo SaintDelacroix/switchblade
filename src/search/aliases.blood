@@ -56,7 +56,7 @@ priv fn row_takes_alias(row: DisplayRow) -> bool {
     let kind_ok = match row.kind {
         DisplayRowKind.App => row.app_lifecycle is .None
         DisplayRowKind.Command => !row_is_typed_url(row)
-        DisplayRowKind.Snippet | DisplayRowKind.Script | DisplayRowKind.Extension | DisplayRowKind.Quicklink => true
+        DisplayRowKind.Snippet | DisplayRowKind.Script | DisplayRowKind.Extension | DisplayRowKind.Omarchy | DisplayRowKind.Quicklink => true
         _ => false
     }
     kind_ok && row.uri_key.len() > 0
@@ -391,7 +391,7 @@ priv fn alias_space_cmd_eligible(st: LauncherState, cmd: SystemCmd) -> bool {
         SystemAction.OpenClipboard | SystemAction.OpenEmoji | SystemAction.OpenGif
         | SystemAction.OpenProcesses | SystemAction.OpenWeather | SystemAction.OpenDictionary
         | SystemAction.OpenTimers | SystemAction.OpenTabs | SystemAction.OpenStorage
-        | SystemAction.OpenWindows | SystemAction.OpenMenuItems | SystemAction.OpenCalcHistory
+        | SystemAction.OpenWindows | SystemAction.OpenMenuItems | SystemAction.OpenOmarchyMenu | SystemAction.OpenCalcHistory
         | SystemAction.OpenTranslator | SystemAction.OpenScratchpad | SystemAction.OpenSchedule
         | SystemAction.OpenAudio | SystemAction.OpenBluetooth | SystemAction.OpenSnippets
         | SystemAction.EditQuicklinks | SystemAction.OpenSettings | SystemAction.SearchFiles => true

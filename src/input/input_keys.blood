@@ -520,6 +520,7 @@ priv fn app_has_pending_confirm(st: LauncherState, now_ns: u64) -> bool {
     (st.overlay.confirm_action is .Some)
         || (st.overlay.confirm_kill is .Some)
         || (st.overlay.confirm_script is .Some)
+        || (st.overlay.confirm_omarchy is .Some)
         || (st.overlay.confirm_plugin is .Some)
         || (st.overlay.confirm_clear_clips is .Some)
         || (st.overlay.reset_all_armed_ns > 0 && now_ns <= st.overlay.reset_all_armed_ns)
@@ -587,6 +588,12 @@ priv fn app_handle_key(mut st: LauncherState, mut vs: LauncherViewState, host: H
         }
     } else if st.mode is ViewMode.Storage && st.query.len() == 0 && key == KEY_RIGHT {
         app_storage_action(mut st, mut vs, host, .Open, now_ns)
+    } else if st.mode is ViewMode.OmarchyMenu && st.query.len() == 0 && !m.cmd && !m.ctrl && !m.alt && (key == KEY_LEFT || key == KEY_BACKSPACE || key == KEY_ESCAPE) {
+        if key == KEY_ESCAPE && app_clear_system_confirm(mut st) {
+            ()
+        } else {
+            app_back_omarchy(mut st, mut vs, host, key == KEY_ESCAPE)
+        }
     } else if st.mode is ViewMode.Chat && app_chat_file_picker_key(mut st, host, key, m, now_ns) {
         ()
     } else if st.mode is ViewMode.Weather && weather_suggest_key(mut st, host, key, m) {

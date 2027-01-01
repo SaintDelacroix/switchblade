@@ -245,6 +245,7 @@ priv fn app_rebuild_rows(mut st: LauncherState, host: HostHandle) needs { AppSer
         ViewMode.Tabs => st.live.tabs.filtered = tabs_filter(st.live.tabs.items, st.query)
         ViewMode.Windows => st.live.windows.filtered = windows_filter(st.live.windows.items, st.query, st.live.windows.same_app_pid)
         ViewMode.MenuItems => st.live.menu_items.filtered = menu_items_filter(st.live.menu_items.items, st.query)
+        ViewMode.OmarchyMenu => st.live.omarchy.filtered = omarchy_filter_items(st.live.omarchy, st.query)
         ViewMode.CalcHistory => { st.calc_history.filtered = calc_history_filter(st.calc_history.items, st.query) }
         ViewMode.Contacts => {
             st.live.contacts.filtered = contacts_filter_state(st.live.contacts, st.query)
@@ -364,6 +365,7 @@ priv fn app_enter_mode(mut st: LauncherState, mut vs: LauncherViewState, host: H
             windows_refresh(mut st.live.windows, host, st.run_mode(), st.query, now_epoch_s())
         }
         ViewMode.MenuItems => menu_items_refresh(mut st.live.menu_items, host, st.run_mode(), st.query, false, now_epoch_s())
+        ViewMode.OmarchyMenu => app_omarchy_on_enter(mut st, now_epoch_s())
         ViewMode.CalcHistory => if !st.is_live() && st.overrides.record_calc_history && st.calc_history.items.len() == 0 {
             st.calc_history = CalcHistory.demo(now_epoch_s())
         }
@@ -582,6 +584,7 @@ priv fn app_open_actions(mut st: LauncherState, host: HostHandle) needs { AppSer
         ViewMode.Scratchpad => build_scratchpad_actions(st.live.scratchpad, st.query, st.is_live() && st.home.len() > 0)
         ViewMode.Settings => if st.platform.is_linux() && !settings_has_page(st) && settings_selected_row(st) is .Some(SettingRow.SummonHotkey) { build_summon_hotkey_actions(st) } else { build_settings_actions(st) }
         ViewMode.MenuItems => [act_make(RowActionKind.MenuItemsRefresh, "Refresh Menu Items", "arrow.clockwise", "⌘R")]
+        ViewMode.OmarchyMenu => [act_make(RowActionKind.OmarchyRefresh, "Refresh Omarchy Menu", "arrow.clockwise", "⌘R")]
         ViewMode.Widgets => widget_actions(st)
         ViewMode.AppIcon => build_studio3d_actions(st.overrides.app_icon, st.overrides.app_icon_blood)
         ViewMode.Onboarding => []
@@ -636,6 +639,7 @@ priv fn app_run_system_action(mut st: LauncherState, mut vs: LauncherViewState, 
         SystemAction.OpenStorage => app_enter_mode(mut st, mut vs, host, ViewMode.Storage)
         SystemAction.OpenWindows => app_enter_mode(mut st, mut vs, host, ViewMode.Windows)
         SystemAction.OpenMenuItems => app_enter_mode(mut st, mut vs, host, ViewMode.MenuItems)
+        SystemAction.OpenOmarchyMenu => app_enter_mode(mut st, mut vs, host, ViewMode.OmarchyMenu)
         SystemAction.OpenCalcHistory => app_enter_mode(mut st, mut vs, host, ViewMode.CalcHistory)
         SystemAction.OpenSystemMonitor => app_enter_mode(mut st, mut vs, host, ViewMode.SystemMonitor)
         SystemAction.OpenTranslator => app_enter_mode(mut st, mut vs, host, ViewMode.Translate)

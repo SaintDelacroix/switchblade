@@ -1,0 +1,336 @@
+/// Omarchy Menu tree finalization, visibility & empty-submenu pruning, submenu descendant search,
+/// Root search ranking/suggestions, and privacy-safe demo fixtures.
+namespace switchblade
+
+/// Build the `Appearance › Menu Bar` parent breadcrumb for `id` (empty for direct root children).
+priv fn omarchy_parent_path(items: Vec<OmarchyMenuItem>, id_index: Map<str, u64>, id: str) -> str {
+    let segs: Vec<str> = []
+    let cur_id = id.clone()
+    let depth: u64 = 0
+    while depth < 32 {
+        let idx = id_index.lookup_str(cur_id) ?? break ()
+        let parent = items[idx].parent
+        if parent.len() == 0 || parent == OMARCHY_ROOT_ID { break () }
+        let pidx = id_index.lookup_str(parent) ?? break ()
+        segs.push(items[pidx].label.clone())
+        cur_id = parent.clone()
+        depth = depth + 1
+    }
+    let rev: Vec<str> = []
+    let i = segs.len()
+    while i > 0 {
+        i = i - 1
+        rev.push(segs[i].clone())
+    }
+    std.text.join(rev, OMARCHY_PATH_SEP)
+}
+
+/// Full breadcrumb including `menu_id` itself (`Appearance › Menu Bar`), or `""` for `root`.
+priv fn omarchy_menu_breadcrumb(m: OmarchyMenuState, menu_id: str) -> str {
+    if menu_id == OMARCHY_ROOT_ID || menu_id.len() == 0 { return "" }
+    let idx = m.id_index.lookup_str(menu_id) ?? return ""
+    let item = m.items[idx]
+    let p = item.parent_path
+    let self_lbl = if item.title.len() > 0 { item.title.clone() } else { item.label.clone() }
+    if p.len() > 0 { "${p}${OMARCHY_PATH_SEP}${self_lbl}" } else { self_lbl }
+}
+
+priv fn omarchy_item_visible_raw(items: Vec<OmarchyMenuItem>, id_index: Map<str, u64>, guards: OmarchyGuardResults, idx: u64) -> bool {
+    let cur_i = idx
+    let depth: u64 = 0
+    while depth < 32 {
+        let it = items[cur_i]
+        if it.id == OMARCHY_ROOT_ID { return false }
+        if it.when_cmd.len() > 0 {
+            if !(guards.when_ok.lookup_str(it.id) ?? true) { return false }
+        }
+        if it.parent.len() == 0 || it.parent == OMARCHY_ROOT_ID { return true }
+        cur_i = id_index.lookup_str(it.parent) ?? return true
+        depth = depth + 1
+    }
+    true
+}
+
+priv fn omarchy_collect_keywords(it: OmarchyMenuItem) -> (Vec<str>, Vec<u64>) {
+    let raw: Vec<str> = []
+    let leaf = omarchy_leaf_id(it.id)
+    if leaf.len() > 1 { raw.push(leaf) }
+    if it.parent_path.len() > 0 { raw.push(it.parent_path.clone()) }
+    for a in it.aliases { if a.len() > 0 { raw.push(a.clone()) } }
+    for s in it.search_terms { if s.len() > 0 { raw.push(s.clone()) } }
+    if it.description.len() > 0 { raw.push(it.description.clone()) }
+    let kws: Vec<str> = []
+    let masks: Vec<u64> = []
+    for piece in raw {
+        let low = idx_lower(piece)
+        for tok in std.text.split_whitespace(low) {
+            if tok.len() == 0 || tok == "›" { continue }
+            let dup = for e in kws { if e == tok { break true } } else { false }
+            if !dup && kws.len() < 24 {
+                kws.push(tok.clone())
+                masks.push(compute_word_starts(tok))
+            }
+        }
+    }
+    (kws, masks)
+}
+
+/// Finalize a merged menu list with evaluated guards and provider rows: inject dynamic children,
+/// prune entries hidden by `when` and any submenus left empty, and precompute search metadata.
+priv fn omarchy_build_state(
+    raw_items: Vec<OmarchyMenuItem>,
+    root_label: str,
+    guards: OmarchyGuardResults,
+    provider_outputs: Map<str, str>,
+    guards_evaluated: bool,
+) -> OmarchyMenuState {
+    let combined: Vec<OmarchyMenuItem> = []
+    let seen: Map<str, bool> = Map.new()
+    for it in raw_items {
+        if it.id == OMARCHY_ROOT_ID || it.id.len() == 0 || seen.contains_str(it.id) { continue }
+        seen.insert(it.id.clone(), true)
+        combined.push(it.clone())
+        if it.provider.len() > 0 {
+            if provider_outputs.lookup_str(it.id) is .Some(prow_raw) {
+                for dyn_it in omarchy_parse_provider_rows(it.id, it.provider, prow_raw) {
+                    if !seen.contains_str(dyn_it.id) && combined.len() < OMARCHY_MAX_ITEMS {
+                        seen.insert(dyn_it.id.clone(), true)
+                        combined.push(dyn_it.clone())
+                    }
+                }
+            }
+        }
+    }
+
+    let raw_idx: Map<str, u64> = Map.new()
+    for i: u64 in 0..combined.len() { raw_idx.insert(combined[i].id.clone(), i) }
+
+    // Keep items whose `when` guards (and all ancestors' `when` guards) succeed.
+    let kept: Vec<OmarchyMenuItem> = []
+    for i: u64 in 0..combined.len() {
+        if omarchy_item_visible_raw(combined, raw_idx, guards, i) {
+            let it = combined[i].clone()
+            if it.checked_cmd.len() > 0 {
+                it.checked = guards.checked_ok.lookup_str(it.id) ?? false
+            }
+            if it.disabled_cmd.len() > 0 {
+                it.disabled = guards.disabled_ok.lookup_str(it.id) ?? false
+            }
+            kept.push(it)
+        }
+    }
+
+    // Iteratively drop submenus and links that have no remaining children.
+    let changed = true
+    while changed {
+        changed = false
+        let has_child: Map<str, bool> = Map.new()
+        for it in kept {
+            if it.parent.len() > 0 { has_child.insert(it.parent.clone(), true) }
+        }
+        let next: Vec<OmarchyMenuItem> = []
+        for it in kept {
+            let keep = match it.kind {
+                OmarchyItemKind.Action => true
+                OmarchyItemKind.Menu => has_child.contains_str(it.id)
+                OmarchyItemKind.Link => has_child.contains_str(it.target)
+            }
+            if keep { next.push(it.clone()) } else { changed = true }
+        }
+        kept = next
+    }
+
+    let id_index: Map<str, u64> = Map.new()
+    for i: u64 in 0..kept.len() { id_index.insert(kept[i].id.clone(), i) }
+    for i: u64 in 0..kept.len() {
+        let p = omarchy_parent_path(kept, id_index, kept[i].id)
+        kept[i].parent_path = p
+        let display = if kept[i].checked || kept[i].disabled { "${kept[i].label} ✓" } else { kept[i].label.clone() }
+        kept[i].display_title = display
+        kept[i].title_lower = idx_lower(kept[i].label)
+        kept[i].ws_mask = compute_word_starts(kept[i].label)
+        let (kws, masks) = omarchy_collect_keywords(kept[i])
+        kept[i].kws_lower = kws
+        kept[i].kws_ws = masks
+    }
+
+    let status = if kept.len() > 0 { OmarchyMenuStatus.Ready } else { OmarchyMenuStatus.Empty }
+    let st = OmarchyMenuState {
+        status,
+        available: kept.len() > 0,
+        guards_evaluated,
+        root_label: if root_label.len() > 0 { root_label.clone() } else { "Omarchy Menu" },
+        items: kept,
+        id_index,
+        current_menu: OMARCHY_ROOT_ID,
+    }
+    st.filtered = omarchy_filter_items(st, "")
+    st
+}
+
+/// True when `item` is a descendant of `ancestor_id` (every item is a descendant of `root`).
+priv fn omarchy_is_under(m: OmarchyMenuState, idx: u64, ancestor_id: str) -> bool {
+    if ancestor_id == OMARCHY_ROOT_ID || ancestor_id.len() == 0 { return true }
+    let cur = m.items[idx].parent.clone()
+    let depth: u64 = 0
+    while depth < 32 && cur.len() > 0 {
+        if cur == ancestor_id { return true }
+        if cur == OMARCHY_ROOT_ID { return false }
+        let pi = m.id_index.lookup_str(cur) ?? return false
+        cur = m.items[pi].parent.clone()
+        depth = depth + 1
+    }
+    false
+}
+
+@derive(Copy)
+priv struct OmarchyHit {
+    idx: u64
+    score: i64
+}
+
+priv fn omarchy_item_match_score(it: OmarchyMenuItem, terms: Vec<str>) -> i64 {
+    let score: i64 = 0
+    for t in terms {
+        if std.text.starts_with(it.title_lower, t) {
+            score = score + 60
+        } else if std.text.contains(it.title_lower, t) {
+            score = score + 36
+        } else {
+            let kw_hit: i64 = for kw in it.kws_lower {
+                if std.text.starts_with(kw, t) { break 24i64 }
+                if std.text.contains(kw, t) { break 14i64 }
+            } else { 0i64 }
+            if kw_hit == 0 { return 0 }
+            score = score + kw_hit
+        }
+    }
+    if it.important { score = score + 10 }
+    if !it.disabled { score = score + 6 }
+    if !(it.kind is OmarchyItemKind.Action) { score = score + 2 }
+    score
+}
+
+/// Filter items inside `m.current_menu`. Blank query lists direct children in declared Omarchy
+/// order; a non-empty query searches recursively across all descendants of `m.current_menu`.
+priv fn omarchy_filter_items(m: OmarchyMenuState, query: str) -> Vec<u64> {
+    let trimmed = std.text.trim(query)
+    if trimmed.len() == 0 {
+        let out: Vec<u64> = []
+        for i: u64 in 0..m.items.len() {
+            if m.items[i].parent == m.current_menu { out.push(i) }
+        }
+        return out
+    }
+    let terms = split_query_terms(trimmed)
+    let hits: Vec<OmarchyHit> = []
+    for i: u64 in 0..m.items.len() {
+        if !omarchy_is_under(m, i, m.current_menu) { continue }
+        let sc = omarchy_item_match_score(m.items[i], terms)
+        if sc > 0 { hits.push(OmarchyHit { idx: i, score: sc }) }
+    }
+    for i: u64 in 1..hits.len() {
+        let cur = hits[i]
+        let j = i
+        while j > 0 && (hits[j - 1].score < cur.score
+            || (hits[j - 1].score == cur.score && hits[j - 1].idx > cur.idx)) {
+            hits[j] = hits[j - 1]
+            j = j - 1
+        }
+        hits[j] = cur
+    }
+    let out: Vec<u64> = []
+    for h in hits { out.push(h.idx) }
+    out
+}
+
+/// Stable usage/override key for an Omarchy menu item (`omarchy:<id>`).
+priv fn omarchy_uri_key(id: str) -> str {
+    "${OMARCHY_URI_PREFIX}${id}"
+}
+
+/// Build a Root `DisplayRow` for an Omarchy menu item or submenu.
+priv fn row_from_omarchy_rc(it: OmarchyMenuItem, pinned: bool, rc: RankReceipt) -> DisplayRow {
+    let opens = !(it.kind is OmarchyItemKind.Action)
+    let title = if opens { "${it.label} ›" } else { it.display_title.clone() }
+    let sub = if it.parent_path.len() > 0 { "Omarchy › ${it.parent_path}" } else { "Omarchy" }
+    DisplayRow {
+        kind: DisplayRowKind.Omarchy,
+        title,
+        subtitle: sub,
+        kind_label: if opens { "Omarchy Menu" } else { "Omarchy" },
+        copy_text: if opens { it.id.clone() } else { it.action.clone() },
+        uri_key: omarchy_uri_key(it.id),
+        hl_mask64: rc.hl_mask64,
+        rank_key: rc.rank_key,
+        receipt: rc.clone(),
+        is_pinned: pinned,
+        sf_symbol: it.symbol.clone(),
+        omarchy_opens: opens,
+        omarchy_glyph: if it.icon_font == "omarchy" { "" } else { it.icon.clone() },
+        omarchy_shortcut: it.shortcut.clone(),
+    }
+}
+
+/// Suggest pinned or recently launched Omarchy items on empty Root.
+priv fn suggest_root_omarchy(
+    mut out: Vec<DisplayRow>,
+    items: Vec<OmarchyMenuItem>,
+    usage: UsageStore,
+    overrides: OverrideStore,
+    ctx: RootQueryContext,
+) {
+    for it in items {
+        if it.disabled { continue }
+        let uk = omarchy_uri_key(it.id)
+        if res_suggestion_receipt(out, usage, overrides, uk, ctx) is .Some(rc) {
+            res_insert_ranked(mut out, row_from_omarchy_rc(it, rc.stratum == 6, rc), ctx.limit)
+        }
+    }
+}
+
+/// Rank Omarchy menu actions and submenus into Switchblade Root search results.
+priv fn rank_root_omarchy(
+    mut ranked: Vec<DisplayRow>,
+    items: Vec<OmarchyMenuItem>,
+    usage: UsageStore,
+    overrides: OverrideStore,
+    q_low: str,
+    terms: Vec<str>,
+    min_lex: i64,
+    ctx: RootQueryContext,
+) -> u64 {
+    let hits: u64 = 0
+    for i: u64 in 0..items.len() {
+        let it = items[i]
+        if it.disabled { continue }
+        let uk = omarchy_uri_key(it.id)
+        if OverrideStore.is_hidden(overrides, uk) { continue }
+        let alias_tier = OverrideStore.alias_match_tier(overrides, uk, q_low)
+        let mr = res_score_titled_keywords(it.label, it.title_lower, it.ws_mask, it.kws_lower, it.kws_ws, terms)
+        if alias_tier > 0 || mr.lexical_cb >= min_lex {
+            let prior: i64 = if it.important { 980 } else if !(it.kind is OmarchyItemKind.Action) { 940 } else { 910 }
+            let cand = RankCandidate { mr, prior_cb: prior, tie: 30000 - std.num.min(i, 30000), alias_tier }
+            if res_rank_candidate(ranked, usage, uk, q_low, cand, ctx) is .Some(rc) {
+                res_insert_ranked(mut ranked, row_from_omarchy_rc(it, OverrideStore.is_pinned(overrides, uk), rc), ctx.limit)
+            }
+            hits = hits + 1
+        }
+    }
+    hits
+}
+
+/// Privacy-safe synthetic Omarchy menu fixture built through the real JSONC, guard, provider, and
+/// keybinding pipeline.
+pub fn OmarchyMenuState.demo() -> OmarchyMenuState {
+    let raw = "{\n  // Demo Omarchy menu fixture\n  \"appearance\": {\"icon\":\"󰏘\",\"label\":\"Appearance\",\"aliases\":[\"style\"]},\n  \"appearance.theme\": {\"icon\":\"󰸌\",\"label\":\"Theme\",\"aliases\":[\"theme\",\"themes\"],\"action\":\"omarchy-shell shell summon omarchy.image-picker '{\\\"source\\\":\\\"themes\\\"}'\"},\n  \"appearance.background\": {\"icon\":\"\",\"label\":\"Background\",\"aliases\":[\"background\",\"wallpaper\"],\"action\":\"omarchy-shell shell summon omarchy.image-picker '{\\\"source\\\":\\\"backgrounds\\\"}'\"},\n  \"appearance.font\": {\"icon\":\"\",\"label\":\"Font\",\"provider\":\"fonts\"},\n  \"appearance.top-bar\": {\"icon\":\"󰍜\",\"label\":\"Menu Bar\"},\n  \"appearance.top-bar.hide\": {\"icon\":\"󰈉\",\"label\":\"Hide Bar\",\"when\":\"true\",\"action\":\"omarchy-toggle-bar\"},\n  \"appearance.top-bar.background\": {\"icon\":\"󰂵\",\"label\":\"Bar Background\"},\n  \"appearance.top-bar.background.glassy\": {\"icon\":\"󰂵\",\"label\":\"Glassy Bar\",\"checked\":\"true\",\"action\":\"omarchy-bar background glassy\"},\n  \"appearance.top-bar.background.opaque\": {\"icon\":\"󰝤\",\"label\":\"Opaque Bar\",\"action\":\"omarchy-bar background opaque\"},\n  \"trigger\": {\"icon\":\"󱓞\",\"label\":\"Trigger\"},\n  \"trigger.toggle\": {\"icon\":\"󰔎\",\"label\":\"Toggle\",\"aliases\":[\"toggle\"]},\n  \"trigger.toggle.nightlight-on\": {\"icon\":\"󰔎\",\"label\":\"Nightlight On\",\"when\":\"true\",\"action\":\"omarchy-toggle-nightlight\"},\n  \"trigger.toggle.stay-awake\": {\"icon\":\"\",\"label\":\"Stay Awake\",\"action\":\"omarchy-toggle-idle\"},\n  \"trigger.capture\": {\"icon\":\"\",\"label\":\"Capture\",\"aliases\":[\"capture\",\"screenshot\"]},\n  \"trigger.capture.screenshot\": {\"icon\":\"\",\"label\":\"Screenshot\",\"action\":\"omarchy-capture-screenshot\"},\n  \"trigger.capture.color\": {\"icon\":\"󰃉\",\"label\":\"Color Picker\",\"action\":\"pkill hyprpicker || hyprpicker -a\"},\n  \"setup\": {\"icon\":\"\",\"label\":\"Setup\",\"aliases\":[\"settings\"]},\n  \"setup.power\": {\"icon\":\"󱐋\",\"label\":\"Power Profile\",\"provider\":\"power-profiles\"},\n  \"learn\": {\"icon\":\"󰧑\",\"label\":\"Learn\"},\n  \"learn.keybindings\": {\"icon\":\"\",\"label\":\"Keybindings\",\"action\":\"omarchy-shell shell summon omarchy.menu '{\\\"mode\\\":\\\"keybindings\\\"}'\"},\n  \"learn.omarchy\": {\"icon\":\"\",\"label\":\"Omarchy\",\"action\":\"omarchy-launch-manual\"},\n  \"system\": {\"icon\":\"\",\"label\":\"System\",\"aliases\":[\"power-menu\"]},\n  \"system.about\": {\"icon\":\"\",\"label\":\"About\",\"action\":\"omarchy-launch-about\"},\n  \"system.lock\": {\"icon\":\"\",\"label\":\"Lock\",\"action\":\"omarchy-system-lock\"},\n  \"system.logout\": {\"icon\":\"󰍃\",\"label\":\"Logout\",\"action\":\"omarchy-system logout\"},\n  \"system.reboot\": {\"icon\":\"󰜉\",\"label\":\"Reboot\",\"action\":\"omarchy-system reboot\"},\n  \"system.shutdown\": {\"icon\":\"󰐥\",\"label\":\"Shutdown\",\"action\":\"omarchy-system shutdown\"},\n}\n"
+    let (items, root_label) = omarchy_merge_sources(OmarchyMenuFiles { menu_jsonc: raw })
+    let guards = omarchy_parse_guards("appearance.top-bar.hide:w:1\nappearance.top-bar.background.glassy:c:1\ntrigger.toggle.nightlight-on:w:1\n")
+    let providers: Map<str, str> = Map.new()
+    providers.insert("appearance.font", "JetBrainsMono Nerd Font\tJetBrainsMono Nerd Font\tJetBrainsMono Nerd Font\nCaskaydiaMono Nerd Font\tCaskaydiaMono Nerd Font\tJetBrainsMono Nerd Font\n")
+    providers.insert("setup.power", "power-saver\tpower-saver\tbalanced\nbalanced\tbalanced\tbalanced\nperformance\tperformance\tbalanced\n")
+    let st = omarchy_build_state(items, root_label, guards, providers, true)
+    let demo_binds = "SUPER + K → Keybindings\tlua\thl.dsp.global(\"omarchy:menu.learn.keybindings\")\nSUPER + SPACE → Omarchy menu\tlua\thl.dsp.global(\"omarchy:menu.root\")\nSUPER + ESCAPE → System menu\tlua\thl.dsp.global(\"omarchy:menu.system\")\nSUPER CTRL + T → Theme menu\tlua\thl.dsp.global(\"omarchy:menu.theme\")\nSUPER CTRL + SPACE → Background switcher\tlua\thl.dsp.global(\"omarchy:menu.background\")\nSUPER SHIFT + SPACE → Toggle top bar\texec\tomarchy-toggle-bar\nSUPER CTRL + O → Toggle menu\tlua\thl.dsp.global(\"omarchy:menu.toggle\")\nSUPER CTRL + I → Toggle locking on idle\texec\tomarchy-toggle-idle\nSUPER CTRL + C → Capture menu\tlua\thl.dsp.global(\"omarchy:menu.capture\")\nSUPER CTRL ALT + C → Screenshot\texec\tomarchy-capture-screenshot\nSUPER + PRINT → Color picker\texec\tpkill hyprpicker || hyprpicker -a\nSUPER CTRL + L → Lock system\texec\tomarchy-system-lock\n"
+    omarchy_apply_keybindings(mut st, omarchy_parse_keybindings(demo_binds))
+    st
+}

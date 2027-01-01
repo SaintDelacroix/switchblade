@@ -1,0 +1,249 @@
+/// Omarchy Hyprland keybinding discovery and matching: parses `omarchy-menu-keybindings --records`
+/// TSV lines, normalizes keyboard chords into Switchblade mini-keycap format (`Super K`,
+/// `Super Ctrl T`, `Super Esc`, `Super Print`), and attaches read-only display shortcuts to
+/// matching Omarchy menu items and the Root `Omarchy Menu` command.
+namespace switchblade
+
+/// Parsed Omarchy keybinding lookup maps keyed by menu route/alias and normalized shell command.
+pub struct OmarchyKeybindings {
+    pub by_route: Map<str, str> = Map.new()
+    pub by_action: Map<str, str> = Map.new()
+}
+
+/// Normalize a shell action command for binding matching: trim, collapse ASCII whitespace to single
+/// spaces, and strip a leading `uwsm-app -- ` or `uwsm app -- ` launcher wrapper.
+priv fn omarchy_norm_cmd(raw: str) -> str {
+    let parts = std.text.split_whitespace(raw)
+    if parts.len() == 0 { return "" }
+    let start: u64 = 0
+    if parts.len() >= 3 && parts[0] == "uwsm-app" && parts[1] == "--" {
+        start = 2
+    } else if parts.len() >= 4 && parts[0] == "uwsm" && parts[1] == "app" && parts[2] == "--" {
+        start = 3
+    }
+    let out: Vec<str> = []
+    for i: u64 in start..parts.len() { out.push(parts[i].clone()) }
+    std.text.join(out, " ")
+}
+
+priv fn omarchy_ascii_upper(raw: str) -> str {
+    let buf = std.bytes.Bytes.with_capacity(raw.len())
+    for i: u64 in 0..raw.len() {
+        let b = raw.byte(i)
+        if b >= 'a' && b <= 'z' { buf.push_byte(b - 32) } else { buf.push_byte(b) }
+    }
+    bytes_into_str(buf)
+}
+
+/// Map a Hyprland keysym token into a compact Switchblade mini-keycap label, or `""` for hardware,
+/// mouse, lid-switch, or raw keycode chords that should not render as keyboard shortcut badges.
+priv fn omarchy_format_key_token(tok: str) -> str {
+    if tok.len() == 0 { return "" }
+    if tok.starts_with("XF86") || tok.starts_with("mouse_") || tok.starts_with("mouse:")
+        || tok.starts_with("switch:") || tok.starts_with("code:") || tok.starts_with("ISO_")
+        || tok == "Alt_R" || tok == "Alt_L" || tok == "Control_L" || tok == "Control_R"
+        || tok == "Super_L" || tok == "Super_R" || tok == "Shift_L" || tok == "Shift_R" {
+        return ""
+    }
+    let up = omarchy_ascii_upper(tok)
+    match up {
+        "ESCAPE" | "ESC" => "Esc"
+        "RETURN" | "ENTER" => "↵"
+        "SPACE" => "Space"
+        "TAB" => "Tab"
+        "BACKSPACE" => "⌫"
+        "DELETE" | "DEL" => "Del"
+        "PRINT" => "Print"
+        "COMMA" => ","
+        "PERIOD" => "."
+        "SLASH" => "/"
+        "MINUS" => "-"
+        "EQUAL" => "="
+        "BRACKETLEFT" => "["
+        "BRACKETRIGHT" => "]"
+        "GRAVE" | "~" => "~"
+        "UP" => "↑"
+        "DOWN" => "↓"
+        "LEFT" => "←"
+        "RIGHT" => "→"
+        "HOME" => "Home"
+        "END" => "End"
+        "PAGE_UP" | "PRIOR" => "PgUp"
+        "PAGE_DOWN" | "NEXT" => "PgDn"
+        _ => {
+            if up.len() == 1 { return up }
+            if up.len() >= 2 && up.len() <= 3 && up.byte(0) == 'F' && up.byte(1) >= '0' && up.byte(1) <= '9' {
+                return up
+            }
+            if tok.len() <= 8 { tok.clone() } else { "" }
+        }
+    }
+}
+
+/// Convert a Hyprland display chord (`SUPER + K`, `SUPER SHIFT CTRL + SPACE`,
+/// `SUPER SHIFT + Q / XF86Calculator`) into Switchblade mini-keycap syntax (`Super K`,
+/// `Super Ctrl Shift Space`, `Super Shift Q`), returning `""` if no clean keyboard chord exists.
+priv fn omarchy_format_chord(raw_chord: str) -> str {
+    let primary = raw_chord.clone()
+    let alt_parts = std.text.split(raw_chord, " / ")
+    if alt_parts.len() > 0 { primary = alt_parts[0].clone() }
+    let has_super = false
+    let has_ctrl = false
+    let has_alt = false
+    let has_shift = false
+    let key_tok = ""
+    for piece in std.text.split_whitespace(primary) {
+        if piece == "+" { continue }
+        for seg in std.text.split(piece, "+") {
+            let t = std.text.trim(seg)
+            if t.len() == 0 { continue }
+            let up = omarchy_ascii_upper(t)
+            if up == "SUPER" { has_super = true }
+            else if up == "CTRL" || up == "CONTROL" { has_ctrl = true }
+            else if up == "ALT" { has_alt = true }
+            else if up == "SHIFT" { has_shift = true }
+            else {
+                let fk = omarchy_format_key_token(t)
+                if fk.len() == 0 { return "" }
+                key_tok = fk
+            }
+        }
+    }
+    if key_tok.len() == 0 { return "" }
+    let parts: Vec<str> = []
+    if has_super { parts.push("Super") }
+    if has_ctrl { parts.push("Ctrl") }
+    if has_alt { parts.push("Alt") }
+    if has_shift { parts.push("Shift") }
+    parts.push(key_tok)
+    std.text.join(parts, " ")
+}
+
+priv fn omarchy_insert_first(mut m: Map<str, str>, key: str, chord: str) {
+    if key.len() > 0 && chord.len() > 0 && !m.contains_str(key) {
+        m.insert(key.clone(), chord.clone())
+    }
+}
+
+/// Extract the quoted target inside `hl.dsp.global("...")` or `hl.dsp.global('...')`.
+priv fn omarchy_extract_global_target(arg: str) -> str {
+    let prefix = "hl.dsp.global("
+    if !std.text.starts_with(arg, prefix) { return "" }
+    let rest = std.text.trim(arg[prefix.len()..arg.len()])
+    if rest.len() < 3 { return "" }
+    let q = rest.byte(0)
+    if q != '"' && q != '\'' { return "" }
+    let i: u64 = 1
+    while i < rest.len() && rest.byte(i) != q { i = i + 1 }
+    if i > 1 && i < rest.len() { rest[1..i].clone() } else { "" }
+}
+
+/// Extract an `omarchy-menu [toggle|summon] <route>` route from an exec command (including after `||`).
+priv fn omarchy_extract_menu_route_from_exec(cmd: str) -> str {
+    for branch in std.text.split(cmd, "||") {
+        let toks = std.text.split_whitespace(branch)
+        if toks.len() < 2 || toks[0] != "omarchy-menu" { continue }
+        let idx: u64 = 1
+        if (toks[idx] == "toggle" || toks[idx] == "summon") && idx + 1 < toks.len() {
+            idx = idx + 1
+        }
+        let route = toks[idx]
+        if route.len() > 0 && route.byte(0) != '-' { return route.clone() }
+    }
+    ""
+}
+
+/// Split `"a.b.c"` at the last `.` into `("a.b", "c")`, or `("", "")` if no dot is present.
+priv fn omarchy_split_last_dot(s: str) -> (str, str) {
+    let i = s.len()
+    while i > 0 {
+        i = i - 1
+        if s.byte(i) == '.' {
+            return (s[0..i].clone(), s[(i + 1)..s.len()].clone())
+        }
+    }
+    ("", "")
+}
+
+/// Parse TSV records from `omarchy-menu-keybindings --records` (`<chord> → <desc>\t<disp>\t<arg>`)
+/// into route and normalized-command shortcut maps.
+priv fn omarchy_parse_keybindings(raw: str) -> OmarchyKeybindings {
+    let kb = OmarchyKeybindings {}
+    for raw_ln in std.text.split(raw, "\n") {
+        let ln = strip_cr(raw_ln)
+        if std.text.trim(ln).len() == 0 { continue }
+        let cols = std.text.split(ln, "\t")
+        if cols.len() < 3 { continue }
+        let arrow_parts = std.text.split(cols[0], " → ")
+        if arrow_parts.len() < 2 { continue }
+        let chord = omarchy_format_chord(std.text.trim(arrow_parts[0]))
+        if chord.len() == 0 { continue }
+        let disp = std.text.trim(cols[1])
+        let arg_parts: Vec<str> = []
+        for ci: u64 in 2..cols.len() { arg_parts.push(cols[ci].clone()) }
+        let arg = std.text.trim(std.text.join(arg_parts, "\t"))
+        if arg.len() == 0 { continue }
+        if disp == "lua" {
+            let tgt = omarchy_extract_global_target(arg)
+            if tgt.starts_with("omarchy:menu.") {
+                omarchy_insert_first(mut kb.by_route, tgt[13..tgt.len()].clone(), chord)
+            } else if tgt.starts_with("omarchy:panel.") {
+                let panel = tgt[14..tgt.len()].clone()
+                omarchy_insert_first(mut kb.by_action, "omarchy-shell shell summon $panel", chord)
+                if panel == "omarchy.emojis" {
+                    omarchy_insert_first(mut kb.by_action, "omarchy-menu-emoji", chord)
+                    omarchy_insert_first(mut kb.by_route, "emoji", chord)
+                }
+            } else if tgt.starts_with("omarchy:ipc.") {
+                let ipc = tgt[12..tgt.len()].clone()
+                let (obj, method) = omarchy_split_last_dot(ipc)
+                if obj.len() > 0 && method.len() > 0 {
+                    omarchy_insert_first(mut kb.by_action, "omarchy-shell $obj $method", chord)
+                }
+                if ipc == "notifications.toggleDnd" {
+                    omarchy_insert_first(mut kb.by_action, "omarchy-toggle-notification-silencing", chord)
+                }
+            }
+        } else if disp == "exec" {
+            let norm = omarchy_norm_cmd(arg)
+            omarchy_insert_first(mut kb.by_action, norm, chord)
+            let route = omarchy_extract_menu_route_from_exec(norm)
+            if route.len() > 0 { omarchy_insert_first(mut kb.by_route, route, chord) }
+        }
+    }
+    kb
+}
+
+/// Resolve the display shortcut for one `OmarchyMenuItem` from `kb` (route id, aliases, then action).
+priv fn omarchy_lookup_item_shortcut(kb: OmarchyKeybindings, it: OmarchyMenuItem) -> str {
+    if kb.by_route.lookup_str(it.id) is .Some(sc) { return sc }
+    for a in it.aliases {
+        if kb.by_route.lookup_str(a) is .Some(sc) { return sc }
+    }
+    if it.action.len() > 0 {
+        let norm = omarchy_norm_cmd(it.action)
+        if kb.by_action.lookup_str(norm) is .Some(sc) { return sc }
+    }
+    ""
+}
+
+/// Attach parsed Omarchy Hyprland shortcuts onto `m.root_shortcut` and every matching item in `m`.
+priv fn omarchy_apply_keybindings(mut m: OmarchyMenuState, kb: OmarchyKeybindings) {
+    m.root_shortcut = kb.by_route.lookup_str(OMARCHY_ROOT_ID) ?? ""
+    for i: u64 in 0..m.items.len() {
+        m.items[i].shortcut = omarchy_lookup_item_shortcut(kb, m.items[i])
+    }
+}
+
+/// Display shortcut badge for a Root row: an explicit Switchblade `UserHotkey` always wins;
+/// otherwise Omarchy rows (and the `Omarchy Menu` command) display their Omarchy Hyprland binding.
+priv fn root_row_hotkey_label(st: LauncherState, row: DisplayRow) -> str {
+    if row_takes_hotkey(row) && OverrideStore.get_hotkey(st.overrides, row.uri_key) is .Some(hk) {
+        return app_hotkey_label(st, hk.label)
+    }
+    if row.omarchy_shortcut.len() > 0 { return row.omarchy_shortcut.clone() }
+    if row.kind is DisplayRowKind.Command && row.uri_key == "cmd:omarchy_menu" && st.live.omarchy.root_shortcut.len() > 0 {
+        return st.live.omarchy.root_shortcut.clone()
+    }
+    ""
+}

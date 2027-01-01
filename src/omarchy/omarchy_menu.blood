@@ -1,0 +1,547 @@
+/// Native Omarchy Menu domain model: JSONC parsing, i18n translation overlay, default + user
+/// extension merging, batched guard evaluation, dynamic providers (fonts, power-profiles,
+/// kernels, snapshots, languages), visibility and empty-submenu pruning, submenu navigation,
+/// recursive descendant search, Root search ranking, and privacy-safe demo fixtures.
+namespace switchblade
+
+priv const OMARCHY_MAX_ITEMS: u64 = 1024
+priv const OMARCHY_PATH_SEP: str = " › "
+priv const OMARCHY_URI_PREFIX: str = "omarchy:"
+priv const OMARCHY_ROOT_ID: str = "root"
+
+@derive(Eq, Copy)
+pub enum OmarchyMenuStatus {
+    Idle,
+    Ready,
+    Unavailable,
+    Empty,
+}
+
+@derive(Eq, Copy)
+pub enum OmarchyItemKind {
+    Menu,
+    Action,
+    Link,
+}
+
+/// One normalized entry in the Omarchy menu tree (submenu, link to another submenu, or action).
+pub struct OmarchyMenuItem {
+    pub id: str = ""
+    pub parent: str = ""
+    pub kind: OmarchyItemKind = OmarchyItemKind.Menu
+    pub icon: str = ""
+    pub icon_font: str = ""
+    pub symbol: str = ""
+    pub label: str = ""
+    pub title: str = ""
+    pub target: str = ""
+    pub description: str = ""
+    pub action: str = ""
+    pub provider: str = ""
+    pub aliases: Vec<str> = []
+    pub search_terms: Vec<str> = []
+    pub when_cmd: str = ""
+    pub checked_cmd: str = ""
+    pub disabled_cmd: str = ""
+    pub important: bool = false
+    pub checked: bool = false
+    pub disabled: bool = false
+    pub confirm: bool = false
+    pub shortcut: str = ""
+    pub parent_path: str = ""
+    pub display_title: str = ""
+    pub title_lower: str = ""
+    pub ws_mask: u64 = 0
+    pub kws_lower: Vec<str> = []
+    pub kws_ws: Vec<u64> = []
+}
+
+/// One frame on the submenu navigation stack so Back restores the parent submenu's query and row.
+pub struct OmarchyNavFrame {
+    pub menu_id: str = OMARCHY_ROOT_ID
+    pub query: str = ""
+    pub selected: u64 = 0
+    pub scroll_y: f32 = 0.0
+}
+
+/// Parsed guard check outcomes (`when`, `checked`, `disabled`) keyed by menu item id.
+pub struct OmarchyGuardResults {
+    pub when_ok: Map<str, bool> = Map.new()
+    pub checked_ok: Map<str, bool> = Map.new()
+    pub disabled_ok: Map<str, bool> = Map.new()
+}
+
+/// Live Omarchy Menu state owned by `LiveWidgetsState`.
+pub struct OmarchyMenuState {
+    pub status: OmarchyMenuStatus = OmarchyMenuStatus.Idle
+    pub available: bool = false
+    pub guards_evaluated: bool = false
+    pub fetched_s: i64 = 0
+    pub root_label: str = "Omarchy Menu"
+    pub root_shortcut: str = ""
+    pub items: Vec<OmarchyMenuItem> = []
+    pub id_index: Map<str, u64> = Map.new()
+    pub current_menu: str = OMARCHY_ROOT_ID
+    pub nav_stack: Vec<OmarchyNavFrame> = []
+    pub filtered: Vec<u64> = []
+}
+
+/// Raw menu source files read from Omarchy's shipped and user config paths.
+pub struct OmarchyMenuFiles {
+    pub menu_jsonc: str = ""
+    pub own_jsonc: str = ""
+    pub words_json: str = ""
+}
+
+/// Shell-quote `s` safely inside POSIX single quotes (`'` becomes `'\''`).
+priv fn omarchy_shell_quote(s: str) -> str {
+    let buf = std.bytes.Bytes.with_capacity(s.len() + 2)
+    buf.push_byte('\'')
+    for i: u64 in 0..s.len() {
+        let b = s.byte(i)
+        if b == '\'' {
+            buf.push_str("'\\''")
+        } else {
+            buf.push_byte(b)
+        }
+    }
+    buf.push_byte('\'')
+    bytes_into_str(buf)
+}
+
+/// Strip `//` line comments and trailing commas before `}` or `]` from JSONC without disturbing
+/// string literals (such as `https://` URLs inside values).
+priv fn omarchy_strip_jsonc(raw: str) -> str {
+    let n = raw.len()
+    let no_comments = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0
+    let in_str = false
+    let esc = false
+    while i < n {
+        let b = raw.byte(i)
+        if in_str {
+            no_comments.push_byte(b)
+            if esc {
+                esc = false
+            } else if b == '\\' {
+                esc = true
+            } else if b == '"' {
+                in_str = false
+            }
+            i = i + 1
+            continue
+        }
+        if b == '"' {
+            in_str = true
+            no_comments.push_byte(b)
+            i = i + 1
+            continue
+        }
+        if b == '/' && i + 1 < n && raw.byte(i + 1) == '/' {
+            i = i + 2
+            while i < n && raw.byte(i) != '\n' { i = i + 1 }
+            continue
+        }
+        no_comments.push_byte(b)
+        i = i + 1
+    }
+    let stage1 = bytes_into_str(no_comments)
+    let m = stage1.len()
+    let out = std.bytes.Bytes.with_capacity(m)
+    let j: u64 = 0
+    in_str = false
+    esc = false
+    while j < m {
+        let b = stage1.byte(j)
+        if in_str {
+            out.push_byte(b)
+            if esc {
+                esc = false
+            } else if b == '\\' {
+                esc = true
+            } else if b == '"' {
+                in_str = false
+            }
+            j = j + 1
+            continue
+        }
+        if b == '"' {
+            in_str = true
+            out.push_byte(b)
+            j = j + 1
+            continue
+        }
+        if b == ',' {
+            let k = j + 1
+            while k < m && std.text.is_ascii_space(stage1.byte(k)) { k = k + 1 }
+            if k < m && (stage1.byte(k) == '}' || stage1.byte(k) == ']') {
+                j = j + 1
+                continue
+            }
+        }
+        out.push_byte(b)
+        j = j + 1
+    }
+    bytes_into_str(out)
+}
+
+/// Parent id inferred from a dotted menu id (`a.b.c` -> `a.b`, `system` -> `root`, `root` -> `""`).
+priv fn omarchy_default_parent(id: str) -> str {
+    if id == OMARCHY_ROOT_ID { return "" }
+    let i = id.len()
+    while i > 0 {
+        i = i - 1
+        if id.byte(i) == '.' { return id[0..i].clone() }
+    }
+    OMARCHY_ROOT_ID
+}
+
+/// Trailing leaf segment of a dotted menu id (`system.logout` -> `logout`).
+priv fn omarchy_leaf_id(id: str) -> str {
+    let i = id.len()
+    while i > 0 {
+        i = i - 1
+        if id.byte(i) == '.' { return id[(i + 1)..id.len()].clone() }
+    }
+    id.clone()
+}
+
+/// Lowercase ASCII slug for dynamic provider child ids, matching Omarchy's `MenuModel.slugify`.
+priv fn omarchy_slugify(raw: str) -> str {
+    let low = std.text.lower(raw)
+    let buf = std.bytes.Bytes.with_capacity(low.len())
+    let pending_dash = false
+    for i: u64 in 0..low.len() {
+        let b = low.byte(i)
+        if std.text.is_ascii_alnum(b) {
+            if pending_dash && buf.len() > 0 { buf.push_byte('-') }
+            pending_dash = false
+            buf.push_byte(b)
+        } else {
+            pending_dash = true
+        }
+    }
+    let out = bytes_into_str(buf)
+    if out.len() > 0 { out } else { "item" }
+}
+
+/// Destructive session entries that require two-step confirmation before running.
+@budget(max_heap_allocs: 0)
+priv fn omarchy_item_needs_confirm(id: str) -> bool {
+    id == "system.logout" || id == "system.reboot" || id == "system.firmware" || id == "system.shutdown"
+}
+
+/// Map an Omarchy menu id and kind onto a crisp Switchblade SF Symbol for demo, fallback, and
+/// non-Nerd-Font rendering.
+@budget(max_heap_allocs: 0)
+priv fn omarchy_symbol_for(id: str, kind: OmarchyItemKind) -> str {
+    if id == "system.logout" { return "arrow.right.to.line" }
+    if id == "system.reboot" || id == "system.firmware" { return "arrow.clockwise.circle.fill" }
+    if id == "system.shutdown" { return "xmark.circle" }
+    if id == "system.lock" { return "lock.fill" }
+    if id == "system.suspend" || id == "system.hibernate" { return "moon.fill" }
+    if id == "system.screensaver" { return "star.fill" }
+    if id == "system.about" { return "exclamationmark.circle" }
+    if id == "system.snapshots" || std.text.starts_with(id, "system.snapshots.") { return "clock" }
+    if id == "appearance.theme" { return "paintpalette.fill" }
+    if id == "appearance.background" { return "rectangle.on.rectangle" }
+    if id == "appearance.font" || std.text.starts_with(id, "appearance.font.") { return "textformat" }
+    if std.text.starts_with(id, "appearance.top-bar") { return "macwindow" }
+    if std.text.starts_with(id, "appearance.dock") { return "rectangle.split.3x1" }
+    if std.text.starts_with(id, "appearance.windows") { return "macwindow" }
+    if std.text.starts_with(id, "trigger.capture") { return "camera.fill" }
+    if std.text.starts_with(id, "trigger.toggle") { return "slider.horizontal.3" }
+    if std.text.starts_with(id, "trigger.share") { return "arrow.up.right" }
+    if std.text.starts_with(id, "trigger.hardware") { return "cpu" }
+    if std.text.starts_with(id, "trigger.tests") { return "bolt.fill" }
+    if std.text.starts_with(id, "trigger.reminder") { return "calendar" }
+    if std.text.starts_with(id, "setup.power") { return "bolt.fill" }
+    if std.text.starts_with(id, "setup.language") { return "globe" }
+    if std.text.starts_with(id, "setup.kernel") { return "cpu" }
+    if std.text.starts_with(id, "setup") { return "gearshape.fill" }
+    if std.text.starts_with(id, "appearance") { return "paintpalette.fill" }
+    if std.text.starts_with(id, "trigger") { return "bolt.fill" }
+    if std.text.starts_with(id, "install") { return "arrow.down.circle.fill" }
+    if std.text.starts_with(id, "remove") { return "trash.fill" }
+    if std.text.starts_with(id, "update") { return "arrow.clockwise.circle" }
+    if std.text.starts_with(id, "learn") { return "book.fill" }
+    if std.text.starts_with(id, "system") { return "cpu" }
+    if std.text.starts_with(id, "apps") { return "square.grid.2x2.fill" }
+    match kind {
+        OmarchyItemKind.Menu => "folder.fill"
+        OmarchyItemKind.Link => "arrow.turn.down.right"
+        OmarchyItemKind.Action => "terminal.fill"
+    }
+}
+
+priv fn omarchy_parse_str_list(v: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    match json_get(v, key) {
+        .Some(std.json.Value.List { items }) => {
+            for i: u64 in 0..items.len() {
+                if json_as_str(items[i]) is .Some(s) && s.len() > 0 { out.push(s) }
+            }
+        }
+        .Some(elem) => if json_as_str(elem) is .Some(s) && s.len() > 0 { out.push(s) }
+        _ => ()
+    }
+    out
+}
+
+priv fn omarchy_normalize_item(id: str, obj: std.json.Value) -> OmarchyMenuItem {
+    let action = json_str(obj, "action")
+    let target = json_str(obj, "target")
+    let kind = if action.len() > 0 { OmarchyItemKind.Action }
+        else if target.len() > 0 { OmarchyItemKind.Link }
+        else { OmarchyItemKind.Menu }
+    let parent = match json_get(obj, "parent") {
+        .Some(v) => match json_as_str(v) {
+            .Some(s) => if id == OMARCHY_ROOT_ID { "" } else { s }
+            .None => omarchy_default_parent(id)
+        }
+        .None => omarchy_default_parent(id)
+    }
+    let raw_label = json_str(obj, "label")
+    let label = if raw_label.len() > 0 { raw_label } else { id.clone() }
+    OmarchyMenuItem {
+        id: id.clone(),
+        parent,
+        kind,
+        icon: json_str(obj, "icon"),
+        icon_font: json_str(obj, "iconFont"),
+        symbol: omarchy_symbol_for(id, kind),
+        label,
+        title: json_str(obj, "title"),
+        target,
+        description: json_str(obj, "description"),
+        action,
+        provider: json_str(obj, "provider"),
+        aliases: omarchy_parse_str_list(obj, "aliases"),
+        search_terms: omarchy_parse_str_list(obj, "searchTerms"),
+        when_cmd: json_str(obj, "when"),
+        checked_cmd: json_str(obj, "checked"),
+        disabled_cmd: json_str(obj, "disabled"),
+        important: json_bool(obj, "important", false),
+        confirm: omarchy_item_needs_confirm(id),
+    }
+}
+
+/// Parse an Omarchy `omarchy-menu.jsonc` file into normalized items in declared key order.
+priv fn omarchy_parse_menu_jsonc(raw: str) -> Vec<OmarchyMenuItem> {
+    let stripped = omarchy_strip_jsonc(raw)
+    if std.text.trim(stripped).len() == 0 { return [] }
+    let parsed = json_parse(stripped) ?? return []
+    let source = match json_get(parsed, "items") {
+        .Some(v) => if v is std.json.Value.Object { .. } { v } else { parsed }
+        .None => parsed
+    }
+    let out: Vec<OmarchyMenuItem> = []
+    if source is std.json.Value.Object { keys, values } {
+        let n = std.num.min(keys.len(), values.len())
+        for i: u64 in 0..n {
+            if out.len() >= OMARCHY_MAX_ITEMS { break () }
+            if values[i] is std.json.Value.Object { .. } {
+                out.push(omarchy_normalize_item(keys[i], values[i]))
+            }
+        }
+    }
+    out
+}
+
+/// Overlay localized labels/titles/descriptions from `default/i18n/<lang>/menu.json`, keeping the
+/// original English label in `search_terms` so English search continues working.
+priv fn omarchy_apply_translations(mut items: Vec<OmarchyMenuItem>, words_json: str) -> str {
+    let root_label = ""
+    if std.text.trim(words_json).len() == 0 { return root_label }
+    let parsed = json_parse(words_json) ?? return root_label
+    if json_get(parsed, OMARCHY_ROOT_ID) is .Some(rv) {
+        let rl = json_str(rv, "label")
+        if rl.len() > 0 { root_label = rl }
+    }
+    for i: u64 in 0..items.len() {
+        let tr = json_get(parsed, items[i].id) ?? continue
+        if !(tr is std.json.Value.Object { .. }) { continue }
+        let nl = json_str(tr, "label")
+        if nl.len() > 0 && nl != items[i].label {
+            items[i].search_terms.push(items[i].label.clone())
+            items[i].label = nl
+        }
+        let nt = json_str(tr, "title")
+        if nt.len() > 0 { items[i].title = nt }
+        let nd = json_str(tr, "description")
+        if nd.len() > 0 { items[i].description = nd }
+    }
+    root_label
+}
+
+/// Merge shipped Omarchy items with user extension items (overriding matching IDs in place while
+/// appending new user entries in order). Returns `(items, root_label)`.
+priv fn omarchy_merge_sources(files: OmarchyMenuFiles) -> (Vec<OmarchyMenuItem>, str) {
+    let shipped = omarchy_parse_menu_jsonc(files.menu_jsonc)
+    if shipped.len() == 0 { return ([], "Omarchy Menu") }
+    let i18n_root = omarchy_apply_translations(mut shipped, files.words_json)
+    let user = omarchy_parse_menu_jsonc(files.own_jsonc)
+    let out: Vec<OmarchyMenuItem> = []
+    let pos: Map<str, u64> = Map.new()
+    for it in shipped {
+        if it.id.len() == 0 { continue }
+        match pos.lookup_str(it.id) {
+            .Some(idx) => out[idx] = it.clone()
+            .None => {
+                pos.insert(it.id.clone(), out.len())
+                out.push(it.clone())
+            }
+        }
+    }
+    for it in user {
+        if it.id.len() == 0 { continue }
+        match pos.lookup_str(it.id) {
+            .Some(idx) => out[idx] = it.clone()
+            .None => {
+                pos.insert(it.id.clone(), out.len())
+                out.push(it.clone())
+            }
+        }
+    }
+    let root_label = match pos.lookup_str(OMARCHY_ROOT_ID) {
+        .Some(idx) => if out[idx].label.len() > 0 { out[idx].label.clone() } else { "Omarchy Menu" }
+        .None => if i18n_root.len() > 0 { i18n_root } else { "Omarchy Menu" }
+    }
+    (out, root_label)
+}
+
+/// Build one batched bash script that evaluates every `when`, `checked`, and `disabled` condition
+/// across `items` and prints `<id>:[wcd]:[01]` lines.
+priv fn omarchy_guard_script(items: Vec<OmarchyMenuItem>) -> str {
+    let buf = std.bytes.Bytes.with_capacity(2048)
+    for it in items {
+        let qid = omarchy_shell_quote(it.id)
+        if it.when_cmd.len() > 0 {
+            buf.push_str("if ( ")
+            buf.push_str(it.when_cmd)
+            buf.push_str(" ) >/dev/null 2>&1; then printf '%s:w:1\\n' ")
+            buf.push_str(qid)
+            buf.push_str("; else printf '%s:w:0\\n' ")
+            buf.push_str(qid)
+            buf.push_str("; fi\n")
+        }
+        if it.checked_cmd.len() > 0 {
+            buf.push_str("if ( ")
+            buf.push_str(it.checked_cmd)
+            buf.push_str(" ) >/dev/null 2>&1; then printf '%s:c:1\\n' ")
+            buf.push_str(qid)
+            buf.push_str("; else printf '%s:c:0\\n' ")
+            buf.push_str(qid)
+            buf.push_str("; fi\n")
+        }
+        if it.disabled_cmd.len() > 0 {
+            buf.push_str("if ( ")
+            buf.push_str(it.disabled_cmd)
+            buf.push_str(" ) >/dev/null 2>&1; then printf '%s:d:1\\n' ")
+            buf.push_str(qid)
+            buf.push_str("; else printf '%s:d:0\\n' ")
+            buf.push_str(qid)
+            buf.push_str("; fi\n")
+        }
+    }
+    bytes_into_str(buf)
+}
+
+/// Parse `<id>:[wcd]:[01]` lines produced by `omarchy_guard_script`.
+priv fn omarchy_parse_guards(raw: str) -> OmarchyGuardResults {
+    let res = OmarchyGuardResults {}
+    for raw_ln in std.text.split(raw, "\n") {
+        let ln = std.text.trim(raw_ln)
+        if ln.len() < 5 { continue }
+        let n = ln.len()
+        if ln.byte(n - 4) != ':' || ln.byte(n - 2) != ':' { continue }
+        let kind_b = ln.byte(n - 3)
+        let val_b = ln.byte(n - 1)
+        if val_b != '0' && val_b != '1' { continue }
+        let id = ln[0..(n - 4)].clone()
+        let flag = val_b == '1'
+        if kind_b == 'w' { res.when_ok.insert(id, flag) }
+        else if kind_b == 'c' { res.checked_ok.insert(id, flag) }
+        else if kind_b == 'd' { res.disabled_ok.insert(id, flag) }
+    }
+    res
+}
+
+/// Shell command for one dynamic Omarchy submenu provider, or `""` when unknown.
+priv fn omarchy_provider_script(provider: str) -> str {
+    match provider {
+        "fonts" => "c=$$(omarchy-font-current); omarchy-font-list | while read -r x; do printf '%s\\t%s\\t%s\\n' \"$$x\" \"$$x\" \"$$c\"; done"
+        "power-profiles" => "c=$$(powerprofilesctl get); omarchy-powerprofiles-list | while read -r x; do printf '%s\\t%s\\t%s\\n' \"$$x\" \"$$x\" \"$$c\"; done"
+        "kernels" => "c=$$(omarchy-kernel get); omarchy-kernel list | while read -r x; do printf '%s\\t%s\\t%s\\n' \"$$x\" \"$$x\" \"$$c\"; done"
+        "snapshots" => "[[ $$(omarchy-boot-backend) == systemd-boot ]] || exit 0; omarchy-snapshot list | while IFS=$$'\\t' read -r n t; do printf '%s\\t%s\\t\\n' \"$$t\" \"$$n\"; done"
+        "languages" => "c=$$(omarchy-language); omarchy-language list | while IFS=$$'\\t' read -r n code e; do printf '%s\\t%s\\t%s\\t%s\\n' \"$$n\" \"$$code\" \"$$c\" \"$$e\"; done"
+        _ => ""
+    }
+}
+
+priv fn omarchy_provider_icon(provider: str) -> str {
+    match provider {
+        "fonts" => "\u{e659}"
+        "power-profiles" => "\u{f040b}"
+        "kernels" => "\u{f17c}"
+        "snapshots" => "\u{f006f}"
+        "languages" => "\u{f1ab}"
+        _ => ""
+    }
+}
+
+priv fn omarchy_provider_action_prefix(provider: str) -> str {
+    match provider {
+        "fonts" => "omarchy-font-set "
+        "power-profiles" => "omarchy-powerprofiles-set autodetect "
+        "kernels" => "omarchy-kernel set "
+        "snapshots" => "omarchy-launch-floating-terminal-with-presentation omarchy-snapshot boot "
+        "languages" => "omarchy-language "
+        _ => ""
+    }
+}
+
+priv fn omarchy_provider_label(provider: str, raw: str) -> str {
+    if provider == "power-profiles" {
+        if raw == "power-saver" { return "Power Saver" }
+        if raw == "balanced" { return "Balanced" }
+        if raw == "performance" { return "Performance" }
+    }
+    raw.clone()
+}
+
+/// Parse TSV rows emitted by `omarchy_provider_script` into dynamic child menu actions.
+priv fn omarchy_parse_provider_rows(menu_id: str, provider: str, raw: str) -> Vec<OmarchyMenuItem> {
+    let prefix = omarchy_provider_action_prefix(provider)
+    if prefix.len() == 0 || raw.len() == 0 { return [] }
+    let icon = omarchy_provider_icon(provider)
+    let taken: Map<str, bool> = Map.new()
+    let out: Vec<OmarchyMenuItem> = []
+    for raw_ln in std.text.split(raw, "\n") {
+        let ln = strip_cr(raw_ln)
+        if std.text.trim(ln).len() == 0 { continue }
+        let parts = std.text.split(ln, "\t")
+        let label_raw = std.text.trim(parts[0])
+        if label_raw.len() == 0 { continue }
+        let value = if parts.len() > 1 && parts[1].len() > 0 { parts[1].clone() } else { label_raw.clone() }
+        let cur = if parts.len() > 2 { parts[2].clone() } else { "" }
+        let extra = if parts.len() > 3 { parts[3].clone() } else { "" }
+        let id = "${menu_id}.${omarchy_slugify(value)}"
+        while taken.contains_str(id) { id = "${id}-" }
+        taken.insert(id.clone(), true)
+        let terms: Vec<str> = [label_raw.clone()]
+        if extra.len() > 0 { terms.push(extra) }
+        out.push(OmarchyMenuItem {
+            id: id.clone(),
+            parent: menu_id.clone(),
+            kind: OmarchyItemKind.Action,
+            icon: icon.clone(),
+            symbol: omarchy_symbol_for(id, OmarchyItemKind.Action),
+            label: omarchy_provider_label(provider, label_raw),
+            action: "${prefix}${omarchy_shell_quote(value)}",
+            search_terms: terms,
+            checked: cur.len() > 0 && value == cur,
+        })
+    }
+    out
+}
