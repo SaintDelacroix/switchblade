@@ -404,7 +404,7 @@ priv fn ui_emit_mode_elements(
                 let item = m.items[m.filtered[i]]
                 let rect = ui_lv_row_rect(lv, st.scroll_y, i, ROW_PILL_W)
                 let sub = omarchy_row_subtitle(item, m.current_menu, searching)
-                els.push(UiElement { disabled: item.disabled, ..UiElement.list_row(i, item.label.clone(), rect, crisp_vp, i == st.selected, vs.hover_row, subtitle: sub, checked: .Some(item.checked)) })
+                els.push(UiElement { shortcut: item.shortcut.clone(), disabled: item.disabled, ..UiElement.list_row(i, item.label.clone(), rect, crisp_vp, i == st.selected, vs.hover_row, subtitle: sub, checked: .Some(item.checked)) })
             }
         }
         ViewMode.CalcHistory => {

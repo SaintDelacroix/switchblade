@@ -75,6 +75,7 @@ pub struct DisplayRow {
     pub ext_arg_optional: bool = false
     pub omarchy_opens: bool = false
     pub omarchy_glyph: str = ""
+    pub omarchy_shortcut: str = ""
     pub plugin_uri: str = ""
     pub plugin_item_id: str = ""
     pub plugin_completion: str = ""

@@ -6,6 +6,7 @@ namespace switchblade
 priv const OMARCHY_REFRESH_TTL_S: i64 = 30
 priv const OMARCHY_GUARD_TIMEOUT_MS: u64 = 15000
 priv const OMARCHY_PROVIDER_TIMEOUT_MS: u64 = 10000
+priv const OMARCHY_KEYBINDINGS_TIMEOUT_MS: u64 = 5000
 
 /// Selected Omarchy item in the active menu view, copied out before mutating state.
 priv fn omarchy_selected_item(m: OmarchyMenuState, selected: u64) -> Option<OmarchyMenuItem> {
@@ -156,6 +157,9 @@ priv fn omarchy_refresh_live(mut m: OmarchyMenuState, paths: OmarchyPaths, query
         }
     }
     let next = omarchy_build_state(merged, root_label, guards, providers, true)
+    if Shell.run_process_capture("omarchy-menu-keybindings", ["--records"], OMARCHY_KEYBINDINGS_TIMEOUT_MS) is .Some(kb_raw) {
+        omarchy_apply_keybindings(mut next, omarchy_parse_keybindings(kb_raw))
+    }
     next.fetched_s = now_s
     if prev_menu != OMARCHY_ROOT_ID && next.id_index.contains_str(prev_menu) {
         next.current_menu = prev_menu
@@ -235,10 +239,11 @@ priv fn app_omarchy_post_summon(mut st: LauncherState, now_s: i64) -> bool needs
     let stale = !st.live.omarchy.guards_evaluated || now_s < st.live.omarchy.fetched_s || now_s - st.live.omarchy.fetched_s >= OMARCHY_REFRESH_TTL_S
     if !stale { return false }
     let before_n = st.live.omarchy.items.len()
+    let before_root_sc = st.live.omarchy.root_shortcut.clone()
     let was_eval = st.live.omarchy.guards_evaluated
     let q = if st.mode is ViewMode.OmarchyMenu { st.query.clone() } else { "" }
     omarchy_refresh_live(mut st.live.omarchy, omarchy_paths_from_state(st), q, now_s)
-    !was_eval || st.live.omarchy.items.len() != before_n
+    !was_eval || st.live.omarchy.items.len() != before_n || st.live.omarchy.root_shortcut != before_root_sc
 }
 
 /// True when `id` is armed for two-step confirmation and within `CONFIRM_ARM_TTL_NS`.

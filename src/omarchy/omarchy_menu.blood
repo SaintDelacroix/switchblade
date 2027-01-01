@@ -47,6 +47,7 @@ pub struct OmarchyMenuItem {
     pub checked: bool = false
     pub disabled: bool = false
     pub confirm: bool = false
+    pub shortcut: str = ""
     pub parent_path: str = ""
     pub display_title: str = ""
     pub title_lower: str = ""
@@ -77,6 +78,7 @@ pub struct OmarchyMenuState {
     pub guards_evaluated: bool = false
     pub fetched_s: i64 = 0
     pub root_label: str = "Omarchy Menu"
+    pub root_shortcut: str = ""
     pub items: Vec<OmarchyMenuItem> = []
     pub id_index: Map<str, u64> = Map.new()
     pub current_menu: str = OMARCHY_ROOT_ID

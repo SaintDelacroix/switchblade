@@ -61,11 +61,14 @@ test "OmarchyMenuState.demo supports blank-query direct children and recursive d
     let d = OmarchyMenuState.demo()
     assert d.status is OmarchyMenuStatus.Ready
     assert d.current_menu == "root"
-    assert d.filtered.len() == 4
+    assert d.root_shortcut == "Super Space"
+    assert d.filtered.len() == 5
     assert d.items[d.filtered[0]].id == "appearance"
     assert d.items[d.filtered[1]].id == "trigger"
     assert d.items[d.filtered[2]].id == "setup"
-    assert d.items[d.filtered[3]].id == "system"
+    assert d.items[d.filtered[3]].id == "learn"
+    assert d.items[d.filtered[4]].id == "system"
+    assert d.items[d.filtered[4]].shortcut == "Super Esc"
 
     // Non-empty query searches recursively across nested submenus and ranks title matches first.
     let hits = omarchy_filter_items(d, "glassy")
@@ -220,6 +223,70 @@ test "render_omarchy_menu_view draws root rows, nested breadcrumb pill, and conf
         render_omarchy_menu_view(mut vs2, GlassConfig {}, m, "", 0.0, 0, 0.0, FrameOptions { mode: ViewMode.OmarchyMenu, platform: Platform.Linux, headless: true }, ActionsMenuState {}, "Press ↵ again to Shutdown", true, full)
         assert vs2.buffers.quads.len() > 0 && vs2.buffers.runs.len() > 4
         let txt2 = bytes_into_str(vs2.text)
-        assert txt2.contains("Appearance › Menu Bar") && txt2.contains("Hide Bar") && txt2.contains("Confirm")
+        assert txt2.contains("Appearance › Menu Bar") && txt2.contains("Hide Bar") && txt2.contains("Confirm") && txt2.contains("Super") && txt2.contains("Space")
+    }
+}
+
+test "omarchy_format_chord normalizes modifiers and keys and skips hardware/mouse chords" {
+    assert omarchy_format_chord("SUPER + K") == "Super K"
+    assert omarchy_format_chord("SUPER SHIFT CTRL + SPACE") == "Super Ctrl Shift Space"
+    assert omarchy_format_chord("SUPER + ESCAPE") == "Super Esc"
+    assert omarchy_format_chord("SUPER + PRINT") == "Super Print"
+    assert omarchy_format_chord("SUPER CTRL ALT + COMMA") == "Super Ctrl Alt ,"
+    assert omarchy_format_chord("SUPER SHIFT + BACKSPACE") == "Super Shift ⌫"
+    assert omarchy_format_chord("SUPER SHIFT + Q / XF86Calculator") == "Super Shift Q"
+    assert omarchy_format_chord("XF86PowerOff") == ""
+    assert omarchy_format_chord("SUPER + mouse_down") == ""
+    assert omarchy_format_chord("SUPER + SHIFT + code:201") == ""
+}
+
+test "omarchy_parse_keybindings matches routes, aliases, panels, ipc, and exec commands" {
+    let recs = "SUPER + K → Keybindings\tlua\thl.dsp.global(\"omarchy:menu.learn.keybindings\")\nSUPER + SPACE → Omarchy menu\tlua\thl.dsp.global(\"omarchy:menu.root\")\nSUPER + ESCAPE → System menu\tlua\thl.dsp.global(\"omarchy:menu.system\")\nXF86PowerOff → Power menu\tlua\thl.dsp.global(\"omarchy:menu.system\")\nSUPER CTRL + T → Theme menu\tlua\thl.dsp.global(\"omarchy:menu.theme\")\nSUPER SHIFT CTRL + SPACE → Theme menu\tlua\thl.dsp.global(\"omarchy:menu.theme\")\nSUPER ALT + SPACE → Apps\tlua\thl.dsp.global(\"omarchy:ipc.omarchy.dock.apps\")\nSUPER CTRL + V → Clipboard manager\tlua\thl.dsp.global(\"omarchy:panel.omarchy.clipboard\")\nSUPER CTRL + E → Emojis\tlua\thl.dsp.global(\"omarchy:panel.omarchy.emojis\")\nSUPER CTRL ALT + COMMA → Toggle silencing notifications\tlua\thl.dsp.global(\"omarchy:ipc.notifications.toggleDnd\")\nALT + PRINT → Screenrecording\texec\tomarchy-capture-screenrecording --stop-recording || omarchy-menu toggle trigger.capture.screenrecord\nSUPER CTRL + L → Lock system\texec\tuwsm-app -- omarchy-system-lock\n"
+    let kb = omarchy_parse_keybindings(recs)
+    assert kb.by_route.lookup_str("learn.keybindings") == .Some("Super K")
+    assert kb.by_route.lookup_str("root") == .Some("Super Space")
+    assert kb.by_route.lookup_str("system") == .Some("Super Esc")
+    assert kb.by_route.lookup_str("theme") == .Some("Super Ctrl T")
+    assert kb.by_route.lookup_str("trigger.capture.screenrecord") == .Some("Alt Print")
+    assert kb.by_action.lookup_str("omarchy-shell omarchy.dock apps") == .Some("Super Alt Space")
+    assert kb.by_action.lookup_str("omarchy-shell shell summon omarchy.clipboard") == .Some("Super Ctrl V")
+    assert kb.by_action.lookup_str("omarchy-menu-emoji") == .Some("Super Ctrl E")
+    assert kb.by_action.lookup_str("omarchy-toggle-notification-silencing") == .Some("Super Ctrl Alt ,")
+    assert kb.by_action.lookup_str("omarchy-system-lock") == .Some("Super Ctrl L")
+}
+
+test "Root search exposes Omarchy hotkeys and respects explicit Switchblade hotkey overrides" {
+    provide { AppTest, std.sys.Host } {
+        let host = HostHandle { raw: 0 }
+        let st = test_launcher(ViewMode.Root, false)
+        st.platform = Platform.Linux
+        st.catalog.cmds = builtin_commands_for(Platform.Linux)
+        st.live.omarchy = OmarchyMenuState.demo()
+
+        st.query = "keybindings"
+        app_rebuild_rows(mut st, host)
+        let kb_idx = for i: u64 in 0..st.rows.len() {
+            if st.rows[i].uri_key == "omarchy:learn.keybindings" { break Option<u64>.Some(i) }
+        } else { Option<u64>.None }
+        if kb_idx is .Some(i) {
+            assert st.rows[i].omarchy_shortcut == "Super K"
+            assert root_row_hotkey_label(st, st.rows[i]) == "Super K"
+        } else {
+            assert false
+        }
+
+        // The Root `Omarchy Menu` command shows `root_shortcut` unless overridden by a Switchblade hotkey.
+        st.query = "omarchy menu"
+        app_rebuild_rows(mut st, host)
+        let cmd_idx = for i: u64 in 0..st.rows.len() {
+            if st.rows[i].uri_key == "cmd:omarchy_menu" { break Option<u64>.Some(i) }
+        } else { Option<u64>.None }
+        if cmd_idx is .Some(i) {
+            assert root_row_hotkey_label(st, st.rows[i]) == "Super Space"
+            OverrideStore.set_hotkey(mut st.overrides, "cmd:omarchy_menu", 31, MOD_CMD | MOD_ALT, "⌥⌘O")
+            assert root_row_hotkey_label(st, st.rows[i]) == "⌥⌘O"
+        } else {
+            assert false
+        }
     }
 }

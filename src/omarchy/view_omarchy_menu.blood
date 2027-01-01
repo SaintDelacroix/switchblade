@@ -79,13 +79,13 @@ priv fn omarchy_emit_row(
     ry: f32,
     is_sel: bool,
     clip: ui.Rect,
-) {
+) needs { TextMeasure } {
     let icon_r = row_icon_rect(ry)
     let use_glyph = if item.icon_font == "omarchy" { "" } else { item.icon }
     view_emit_omarchy_icon_tile(mut vs, icon_r, use_glyph, item.symbol, live_linux, is_sel, item.disabled, clip, LAYER_BASE)
     let opens = !(item.kind is OmarchyItemKind.Action)
     let right = PANEL_W - SPINE_X
-    let trail_w: f32 = if opens { 18.0 } else if item.checked { 18.0 } else { 0.0 }
+    let trail_w: f32 = if opens || item.checked { 20.0 } else { 0.0 }
     if opens {
         let cr = ui.Rect { x: right - 12.0, y: ry + (ROW_H - 12.0) * 0.5, w: 12.0, h: 12.0 }
         view_emit_icon(mut vs, cr, clip, "chevron.right", ICON_SF_SYMBOL, 1, 10.5, IconTint.Role { ink: if is_sel { Ink.Quiet } else { Ink.Faint }, state: if is_sel { State.Selected } else { State.Rest } })
@@ -93,7 +93,13 @@ priv fn omarchy_emit_row(
         let cr = ui.Rect { x: right - 14.0, y: ry + (ROW_H - 14.0) * 0.5, w: 14.0, h: 14.0 }
         view_emit_icon(mut vs, cr, clip, "checkmark", ICON_SF_SYMBOL, 1, 11.0, IconTint.Role { ink: if item.disabled { Ink.Faint } else { Ink.Ok }, state: if item.disabled { State.Disabled } else { State.Rest } })
     }
-    let text_w: f32 = (right - trail_w - 8.0) - ROW_TEXT_X
+    let hk_right = right - trail_w
+    let meta_l = if item.shortcut.len() > 0 {
+        view_emit_mini_keycaps(mut vs, hk_right, ry + 9.0, item.shortcut, clip, LAYER_BASE, is_sel)
+    } else {
+        hk_right
+    }
+    let text_w: f32 = (meta_l - 8.0) - ROW_TEXT_X
     if text_w <= 24.0 { return () }
     let sub = omarchy_row_subtitle(item, cur_menu, searching)
     let is_dis = item.disabled
