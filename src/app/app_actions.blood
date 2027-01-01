@@ -276,7 +276,7 @@ priv fn app_refresh_results(mut st: LauncherState, mut vs: LauncherViewState, ho
         st.selected = 0; st.scroll_y = 0.0
     }
     if st.mode is ViewMode.Tabs { st.live.tabs.selected = 0 }
-    else if st.mode is ViewMode.Windows { st.live.windows.selected = 0 }
+    else if st.mode is ViewMode.Windows { st.live.windows.selected = 0; st.live.windows.pending_step = .None }
     vs.hover_row = .None
     vs.row_flip = RootRowFlip {}
     vs.pin_drag = PinDrag {}
@@ -709,7 +709,7 @@ priv fn app_run_system_action(mut st: LauncherState, mut vs: LauncherViewState, 
         SystemAction.OpenSettings => app_enter_mode(mut st, mut vs, host, ViewMode.Settings)
         SystemAction.OpenAppIconStudio => app_enter_mode(mut st, mut vs, host, ViewMode.AppIcon)
         SystemAction.OpenOnboarding => app_enter_mode(mut st, mut vs, host, ViewMode.Onboarding)
-        SystemAction.OpenWhatsNew => app_whats_new_open(mut st, mut vs, host, now_ns)
+        SystemAction.OpenWhatsNew => app_whats_new_open(mut st, host)
         SystemAction.CheckUpdates => app_check_updates(mut st, host, now_ns)
         SystemAction.InstallUpdate => app_install_update(mut st, host, now_ns)
         SystemAction.SendFeedback => app_send_feedback(mut st, host, now_ns)
