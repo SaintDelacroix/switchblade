@@ -698,6 +698,14 @@ priv fn render_launcher(
             render_menu_items_view(mut vs, st.panel.glass, st.live.menu_items, st.query, st.input.query_w, st.selected, sy, options, st.overlay.actions, st.overlay.toast, full_clip)
             false
         }
+        ViewMode.OmarchyMenu => {
+            let confirm_armed = match omarchy_selected_item(st.live.omarchy, st.selected) {
+                .Some(it) => app_is_omarchy_confirm_armed(st, it.id, t_ns)
+                .None => false
+            }
+            render_omarchy_menu_view(mut vs, st.panel.glass, st.live.omarchy, st.query, st.input.query_w, st.selected, sy, options, st.overlay.actions, st.overlay.toast, confirm_armed, full_clip)
+            false
+        }
         ViewMode.CalcHistory => {
             render_calc_history_view(mut vs, st.panel.glass, st.calc_history, st.overrides.record_calc_history, st.query, st.input.query_w, st.selected, sy, now_s, options, st.overlay.actions, st.overlay.toast, full_clip)
             false

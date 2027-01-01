@@ -392,6 +392,21 @@ priv fn ui_emit_mode_elements(
                 }
             }
         }
+        ViewMode.OmarchyMenu => {
+            let m = st.live.omarchy
+            let crumb = omarchy_menu_breadcrumb(m, m.current_menu)
+            if m.nav_stack.len() > 0 && crumb.len() > 0 {
+                els.push(UiElement { ref_id: "omarchy:back_pill", role: UiRole.Pill, label: crumb.clone(), rect: omarchy_back_pill_rect(crumb) })
+            }
+            let lv = omarchy_list_viewport(m.filtered.len())
+            let searching = std.text.trim(st.query).len() > 0
+            for i: u64 in 0..m.filtered.len() {
+                let item = m.items[m.filtered[i]]
+                let rect = ui_lv_row_rect(lv, st.scroll_y, i, ROW_PILL_W)
+                let sub = omarchy_row_subtitle(item, m.current_menu, searching)
+                els.push(UiElement { disabled: item.disabled, ..UiElement.list_row(i, item.label.clone(), rect, crisp_vp, i == st.selected, vs.hover_row, subtitle: sub, checked: .Some(item.checked)) })
+            }
+        }
         ViewMode.CalcHistory => {
             let lv = calc_history_list_viewport(st.calc_history.filtered.len())
             for i: u64 in 0..st.calc_history.filtered.len() {

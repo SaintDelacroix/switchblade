@@ -34,6 +34,7 @@ priv fn snap_demo_state() -> LauncherState {
     st.calc_history = CalcHistory.demo(SNAP_NOW_S)
     st.live.tabs = TabsState.demo()
     st.live.menu_items = MenuItemsState.demo()
+    st.live.omarchy = OmarchyMenuState.demo()
     st.live.schedule = ScheduleState.demo(SNAP_NOW_S, 0)
     st.live.contacts = ContactsState.demo(SNAP_NOW_S, 0)
     st.live.contacts.filtered = contacts_filter(st.live.contacts.items, "")
@@ -76,7 +77,7 @@ test "all ViewModes emit valid JSON snapshots, exact hit-test rects, and zero la
     let modes: Vec<ViewMode> = [
         ViewMode.Root, ViewMode.Timers, ViewMode.Clipboard, ViewMode.Settings,
         ViewMode.Emoji, ViewMode.Quicklinks, ViewMode.Snippets, ViewMode.Audio, ViewMode.Storage, ViewMode.Bluetooth,
-        ViewMode.Processes, ViewMode.Tabs, ViewMode.Windows, ViewMode.MenuItems, ViewMode.Weather, ViewMode.Schedule,
+        ViewMode.Processes, ViewMode.Tabs, ViewMode.Windows, ViewMode.MenuItems, ViewMode.OmarchyMenu, ViewMode.Weather, ViewMode.Schedule,
         ViewMode.Dictionary, ViewMode.Camera, ViewMode.Chat, ViewMode.Widgets, ViewMode.AppIcon,
         ViewMode.CalcHistory, ViewMode.Contacts, ViewMode.SystemMonitor, ViewMode.Speedtest, ViewMode.Translate, ViewMode.Scratchpad, ViewMode.Uninstall, ViewMode.Plugin,
     ]

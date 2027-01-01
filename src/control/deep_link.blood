@@ -155,11 +155,11 @@ pub fn deep_link_has_scheme(raw: str) -> bool {
 }
 
 /// All `ViewMode` variants in canonical discovery order (exhaustive check enforced by `deep_link_view_policy`).
-priv const DEEP_LINK_ALL_VIEWS: [ViewMode; 31] = [
+priv const DEEP_LINK_ALL_VIEWS: [ViewMode; 32] = [
     ViewMode.Root, ViewMode.Clipboard, ViewMode.Emoji, ViewMode.Gif, ViewMode.Camera,
     ViewMode.Processes, ViewMode.Weather, ViewMode.Schedule, ViewMode.Chat, ViewMode.Widgets,
     ViewMode.Audio, ViewMode.Bluetooth, ViewMode.Snippets, ViewMode.Quicklinks, ViewMode.Dictionary,
-    ViewMode.Timers, ViewMode.Tabs, ViewMode.Windows, ViewMode.MenuItems, ViewMode.CalcHistory,
+    ViewMode.Timers, ViewMode.Tabs, ViewMode.Windows, ViewMode.MenuItems, ViewMode.OmarchyMenu, ViewMode.CalcHistory,
     ViewMode.Storage, ViewMode.Settings, ViewMode.AppIcon, ViewMode.Contacts, ViewMode.SystemMonitor,
     ViewMode.Translate, ViewMode.Scratchpad, ViewMode.Onboarding, ViewMode.Speedtest, ViewMode.Uninstall, ViewMode.Plugin,
 ]
@@ -171,7 +171,7 @@ pub fn deep_link_view_policy(mode: ViewMode) -> DeepLinkViewPolicy {
         ViewMode.Root | ViewMode.Clipboard | ViewMode.Emoji | ViewMode.Gif
         | ViewMode.Processes | ViewMode.Weather | ViewMode.Schedule | ViewMode.Chat
         | ViewMode.Audio | ViewMode.Bluetooth | ViewMode.Snippets | ViewMode.Quicklinks
-        | ViewMode.Dictionary | ViewMode.Tabs | ViewMode.Windows | ViewMode.MenuItems
+        | ViewMode.Dictionary | ViewMode.Tabs | ViewMode.Windows | ViewMode.MenuItems | ViewMode.OmarchyMenu
         | ViewMode.CalcHistory | ViewMode.Storage | ViewMode.Contacts | ViewMode.Translate => {
             DeepLinkViewPolicy.Open { accepts_query: true, accepts_tab: false }
         }
@@ -196,6 +196,7 @@ priv fn deep_link_view_support(mode: ViewMode) -> PlatformSupport {
         ViewMode.Camera | ViewMode.Schedule | ViewMode.Bluetooth | ViewMode.Tabs
         | ViewMode.Windows | ViewMode.MenuItems | ViewMode.AppIcon | ViewMode.Contacts => PlatformSupport.MacAndWindows
         ViewMode.Storage | ViewMode.Uninstall => PlatformSupport.MacOnly
+        ViewMode.OmarchyMenu => PlatformSupport.LinuxOnly
     }
 }
 
@@ -211,7 +212,7 @@ pub fn deep_link_action_policy(action: SystemAction) -> DeepLinkPolicy {
         | SystemAction.OpenWidgets | SystemAction.OpenAudio | SystemAction.OpenBluetooth
         | SystemAction.OpenSnippets | SystemAction.CreateSnippet | SystemAction.EditQuicklinks
         | SystemAction.OpenDictionary | SystemAction.OpenTimers | SystemAction.OpenTabs
-        | SystemAction.OpenWindows | SystemAction.OpenMenuItems | SystemAction.CreateEvent
+        | SystemAction.OpenWindows | SystemAction.OpenMenuItems | SystemAction.OpenOmarchyMenu | SystemAction.CreateEvent
         | SystemAction.OpenCalcHistory | SystemAction.OpenContacts | SystemAction.OpenSystemMonitor
         | SystemAction.OpenTranslator | SystemAction.OpenScratchpad | SystemAction.OpenStorage | SystemAction.OpenSettings
         | SystemAction.EditAiModel | SystemAction.OpenAppIconStudio | SystemAction.OpenOnboarding | SystemAction.OpenWhatsNew => {

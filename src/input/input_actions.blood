@@ -98,6 +98,7 @@ priv fn app_copy_shortcut_action(st: LauncherState, shift: bool) -> Option<RowAc
                     DisplayRowKind.Command => act_when(shift, if row_is_typed_url(st.rows[st.selected]) { RowActionKind.CopyUrl } else { RowActionKind.CopyResult })
                     DisplayRowKind.Snippet => .Some(RowActionKind.CopySnippet)
                     DisplayRowKind.Extension => act_when(shift, RowActionKind.CopyName)
+                    DisplayRowKind.Omarchy => act_when(shift, RowActionKind.CopyName)
                     DisplayRowKind.Contact => contact_copy_chord(contact_capability(ContactPresence { email: st.rows[st.selected].contact_has_email, phone: st.rows[st.selected].contact_has_phone }), shift)
                     DisplayRowKind.OpenCodeSession => act_when(!shift, RowActionKind.OcCopySessionId)
                 }
@@ -123,7 +124,7 @@ priv fn app_copy_shortcut_action(st: LauncherState, shift: bool) -> Option<RowAc
         ViewMode.Dictionary => .Some(if st.dict.tab is DictTab.Thesaurus { RowActionKind.DictCopySynonym } else if st.dict.tab is DictTab.Etymology { RowActionKind.DictCopyEtymology } else { RowActionKind.DictCopyDefinition })
         ViewMode.Gif => gif_copy_shortcut_action(st, shift)
         ViewMode.Tabs => .Some(RowActionKind.TabCopyUrl)
-        ViewMode.Uninstall | ViewMode.Windows | ViewMode.MenuItems | ViewMode.Plugin => .None
+        ViewMode.Uninstall | ViewMode.Windows | ViewMode.MenuItems | ViewMode.OmarchyMenu | ViewMode.Plugin => .None
         ViewMode.Storage => act_when(st.selected < st.storage.page.visible.len(), RowActionKind.CopyPath)
         ViewMode.Schedule => act_when(shift, RowActionKind.ScheduleCopyLink)
         ViewMode.Chat => if !shift && chat_sel_non_empty(st.chat.sel) { .Some(RowActionKind.ChatCopySelection) } else if !shift && ChatState.is_adopted(st.chat) { .Some(RowActionKind.OcCopySessionId) } else { act_when(shift, RowActionKind.ChatCopyAnswer) }
@@ -367,6 +368,7 @@ priv fn app_dispatch_picked_action(mut st: LauncherState, mut vs: LauncherViewSt
         ViewMode.Quicklinks => app_exec_quicklink_action(mut st, mut vs, host, act_kind, now_ns)
         ViewMode.Settings => if act_kind is RowActionKind.SummonRecord { app_open_summon_recorder(mut st, host) } else { app_exec_settings_action(mut st, mut vs, host, act_kind, now_ns) }
         ViewMode.MenuItems => if act_kind is RowActionKind.MenuItemsRefresh { app_refresh_menu_items(mut st, host) }
+        ViewMode.OmarchyMenu => if act_kind is RowActionKind.OmarchyRefresh { app_refresh_omarchy_menu(mut st, now_ns) }
         ViewMode.AppIcon => app_exec_studio3d_action(mut st, host, act_kind, now_ns)
         ViewMode.Widgets | ViewMode.Onboarding => ()
         ViewMode.Root => {

@@ -63,6 +63,8 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
     let user_home = get_home_dir()
     let xdg_config_home = std.os.env("XDG_CONFIG_HOME") ?? ""
     let xdg_state_home = std.os.env("XDG_STATE_HOME") ?? ""
+    let omarchy_path = std.os.env("OMARCHY_PATH") ?? ""
+    let omarchy_lang_file = std.os.env("OMARCHY_LANGUAGE_FILE") ?? ""
     let xdg_desktop_dir = std.os.env("XDG_DESKTOP_DIR") ?? ""
     let xdg_download_dir = std.os.env("XDG_DOWNLOAD_DIR") ?? ""
     let xdg_documents_dir = std.os.env("XDG_DOCUMENTS_DIR") ?? ""
@@ -325,8 +327,10 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
         rt: HostRuntimeState {
             user_home: user_home.clone(),
             clip_enc_key: boot_clip_key,
-            xdg_config_home,
+            xdg_config_home: xdg_config_home.clone(),
             xdg_state_home,
+            omarchy_path: omarchy_path.clone(),
+            omarchy_lang_file: omarchy_lang_file.clone(),
             xdg_desktop_dir,
             xdg_download_dir,
             xdg_documents_dir,
@@ -379,6 +383,7 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
             contacts: if offscreen && contacts_platform_supported(platform) { ContactsState.demo(now_epoch_s(), host_tz_offset_s()) } else { ContactsState.new() },
             ssh_hosts: if options.demo { SshHostsState.demo() } else { SshHostsState {} },
             projects: if options.demo { RecentProjectsState.demo(platform) } else { RecentProjectsState {} },
+            omarchy: if !offscreen && platform.is_linux() { omarchy_load_static(OmarchyPaths { user_home: user_home.clone(), xdg_config_home: xdg_config_home.clone(), omarchy_path: omarchy_path.clone(), omarchy_lang_file: omarchy_lang_file.clone() }) } else { OmarchyMenuState {} },
             oc_sessions: if options.demo { oc_demo_sessions(now_epoch_s()) } else { [] },
             rates: rates_state,
         },

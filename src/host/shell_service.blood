@@ -10,6 +10,12 @@ pub service Shell {
     fn open_in_terminal(path: str) -> bool
     fn run_process(prog: str, proc_args: Vec<str>) -> bool
     fn run_process_timeout(program: str, arguments: Vec<str>, timeout_ms: u64) -> bool
+    fn run_process_capture(program: str, arguments: Vec<str>, timeout_ms: u64) -> Option<str> {
+        let _ = program
+        let _ = arguments
+        let _ = timeout_ms
+        .None
+    }
     fn quicklook(host: HostHandle, path: str) -> bool
     fn pick_color(host: HostHandle) -> bool
     fn pick_import(host: HostHandle) -> str
@@ -31,6 +37,17 @@ priv fn shell_exec_timeout_ok(prog: str, proc_args: Vec<str>, timeout_ms: u64) -
     let capped_ms = if timeout_ms == 0 { 3000 } else if timeout_ms > 120_000 { 120_000 } else { timeout_ms }
     std.sys.timeout(mut cmd, capped_ms * 1_000_000)
     shell_run_status_ok(cmd) ?? false
+}
+
+priv fn shell_exec_capture(prog: str, proc_args: Vec<str>, timeout_ms: u64) -> Option<str> needs { std.sys.Process } {
+    if prog.len() == 0 { return .None }
+    let cmd = std.sys.command(prog)
+    for arg in proc_args { std.sys.arg(mut cmd, arg) }
+    cmd.stderr = std.sys.Stream.Null
+    let capped_ms = if timeout_ms == 0 { 5000 } else if timeout_ms > 120_000 { 120_000 } else { timeout_ms }
+    std.sys.timeout(mut cmd, capped_ms * 1_000_000)
+    let out = (try std.sys.Process.run_status(cmd)).ok() ?? return .None
+    if !out.timed_out && (out.status == std.sys.Exit.Code { code: 0 }) { .Some(out.stdout) } else { .None }
 }
 
 priv fn shell_exec_ok(prog: str, proc_args: Vec<str>) -> bool needs { std.sys.Process } {
@@ -208,6 +225,10 @@ pub layer Shell.Live: Shell needs { switchblade_host.DesktopHost, std.sys.Fs, st
 
     fn run_process_timeout(program: str, arguments: Vec<str>, timeout_ms: u64) -> bool {
         shell_exec_timeout_ok(program, arguments, timeout_ms)
+    }
+
+    fn run_process_capture(program: str, arguments: Vec<str>, timeout_ms: u64) -> Option<str> {
+        shell_exec_capture(program, arguments, timeout_ms)
     }
 
     fn quicklook(host: HostHandle, path: str) -> bool {

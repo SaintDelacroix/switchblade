@@ -1,0 +1,225 @@
+/// Unit, controller, Root-search, deep-link, and view tests for native Omarchy Menu & Submenus.
+namespace switchblade
+
+test "omarchy_strip_jsonc drops comments and trailing commas while preserving URLs in strings" {
+    let raw = "{\n  // Top comment\n  \"a\": {\"label\": \"Docs\", \"action\": \"open https://omarchy.org/docs\",},\n  // Trailing comment\n}\n"
+    let stripped = omarchy_strip_jsonc(raw)
+    assert std.text.contains(stripped, "https://omarchy.org/docs")
+    assert !std.text.contains(stripped, "Top comment")
+    let parsed = omarchy_parse_menu_jsonc(raw)
+    assert parsed.len() == 1
+    assert parsed[0].id == "a" && parsed[0].action == "open https://omarchy.org/docs"
+}
+
+test "omarchy_merge_sources preserves order, applies translations with English fallback, and overlays user entries" {
+    let shipped = "{\n  \"system\": {\"icon\":\"S\",\"label\":\"System\"},\n  \"system.about\": {\"icon\":\"A\",\"label\":\"About\",\"action\":\"about\"},\n  \"system.lock\": {\"icon\":\"L\",\"label\":\"Lock\",\"action\":\"lock\"}\n}"
+    let own = "{\n  \"system.lock\": {\"icon\":\"L2\",\"label\":\"Custom Lock\",\"action\":\"custom-lock\"},\n  \"mine\": {\"icon\":\"M\",\"label\":\"Mine\",\"action\":\"mine\"}\n}"
+    let words = "{\"root\":{\"label\":\"Aller\"},\"system\":{\"label\":\"Système\"},\"system.about\":{\"label\":\"À propos\"}}"
+    let (items, root_label) = omarchy_merge_sources(OmarchyMenuFiles { menu_jsonc: shipped, own_jsonc: own, words_json: words })
+    assert root_label == "Aller"
+    assert items.len() == 4
+    assert items[0].id == "system" && items[0].label == "Système" && items[0].search_terms.len() == 1 && items[0].search_terms[0] == "System"
+    assert items[1].id == "system.about" && items[1].label == "À propos"
+    assert items[2].id == "system.lock" && items[2].label == "Custom Lock" && items[2].action == "custom-lock"
+    assert items[3].id == "mine" && items[3].parent == "root" && items[3].action == "mine"
+}
+
+test "omarchy_build_state evaluates guards, expands dynamic providers, and prunes empty submenus" {
+    let raw = "{\n  \"system\": {\"label\":\"System\"},\n  \"system.ok\": {\"label\":\"Ok\",\"action\":\"ok\"},\n  \"system.gone\": {\"label\":\"Gone\",\"when\":\"false\",\"action\":\"gone\"},\n  \"system.done\": {\"label\":\"Done\",\"checked\":\"true\",\"disabled\":\"true\",\"action\":\"done\"},\n  \"empty\": {\"label\":\"Empty\"},\n  \"empty.gone\": {\"label\":\"Gone Too\",\"when\":\"false\",\"action\":\"gone\"},\n  \"shortcut\": {\"label\":\"Link to Empty\",\"target\":\"empty\"},\n  \"power\": {\"label\":\"Power\",\"provider\":\"power-profiles\"}\n}"
+    let (merged, rl) = omarchy_merge_sources(OmarchyMenuFiles { menu_jsonc: raw })
+    let gs = omarchy_guard_script(merged)
+    assert std.text.contains(gs, ":w:1") && std.text.contains(gs, ":c:1") && std.text.contains(gs, ":d:1")
+    let guards = omarchy_parse_guards("system.gone:w:0\nsystem.done:c:1\nsystem.done:d:1\nempty.gone:w:0\n")
+    let prov: Map<str, str> = Map.new()
+    prov.insert("power", "power-saver\tpower-saver\tbalanced\nbalanced\tbalanced\tbalanced\n")
+    let m = omarchy_build_state(merged, rl, guards, prov, true)
+    assert m.status is OmarchyMenuStatus.Ready
+    assert !m.id_index.contains_str("system.gone")
+    assert !m.id_index.contains_str("empty")
+    assert !m.id_index.contains_str("shortcut")
+    assert m.id_index.contains_str("system.done")
+    let done_i = m.id_index.lookup_str("system.done") ?? 0
+    assert m.items[done_i].checked && m.items[done_i].disabled && m.items[done_i].display_title == "Done ✓"
+    let bal_i = m.id_index.lookup_str("power.balanced") ?? 0
+    assert m.items[bal_i].label == "Balanced" && m.items[bal_i].checked
+    assert m.items[bal_i].action == "omarchy-powerprofiles-set autodetect 'balanced'"
+}
+
+test "omarchy_shell_quote escapes embedded single quotes safely" {
+    assert omarchy_shell_quote("JetBrainsMono") == "'JetBrainsMono'"
+    assert omarchy_shell_quote("o'malley") == "'o'\\''malley'"
+}
+
+test "omarchy_valid_lang accepts valid language tags and falls back to en" {
+    assert omarchy_valid_lang("fr\n") == "fr"
+    assert omarchy_valid_lang("pt-BR") == "pt-BR"
+    assert omarchy_valid_lang("../etc") == "en"
+    assert omarchy_valid_lang("") == "en"
+}
+
+test "OmarchyMenuState.demo supports blank-query direct children and recursive descendant search" {
+    let d = OmarchyMenuState.demo()
+    assert d.status is OmarchyMenuStatus.Ready
+    assert d.current_menu == "root"
+    assert d.filtered.len() == 4
+    assert d.items[d.filtered[0]].id == "appearance"
+    assert d.items[d.filtered[1]].id == "trigger"
+    assert d.items[d.filtered[2]].id == "setup"
+    assert d.items[d.filtered[3]].id == "system"
+
+    // Non-empty query searches recursively across nested submenus and ranks title matches first.
+    let hits = omarchy_filter_items(d, "glassy")
+    assert hits.len() == 1
+    assert d.items[hits[0]].id == "appearance.top-bar.background.glassy"
+    assert d.items[hits[0]].parent_path == "Appearance › Menu Bar › Bar Background"
+    assert d.items[hits[0]].checked
+
+    // Scoped search inside a submenu only matches descendants of that submenu.
+    d.current_menu = "system"
+    let sys_children = omarchy_filter_items(d, "")
+    assert sys_children.len() == 5
+    let scoped = omarchy_filter_items(d, "glassy")
+    assert scoped.len() == 0
+    let lock_hits = omarchy_filter_items(d, "lock")
+    assert lock_hits.len() == 1 && d.items[lock_hits[0]].id == "system.lock"
+}
+
+test "submenu navigation pushes and pops nav_stack restoring parent query and selection" {
+    provide { AppTest, std.sys.Host } {
+        let host = HostHandle { raw: 0 }
+        let st = test_launcher(ViewMode.OmarchyMenu, false)
+        let vs = LauncherViewState.new()
+        st.live.omarchy = OmarchyMenuState.demo()
+        st.selected = 0
+        // Enter Appearance submenu via Return.
+        app_omarchy_handle_key(mut st, mut vs, host, KEY_RETURN, KeyMods {}, 1000)
+        assert st.live.omarchy.current_menu == "appearance"
+        assert st.live.omarchy.nav_stack.len() == 1
+        assert st.selected == 0 && st.query == ""
+        assert omarchy_menu_breadcrumb(st.live.omarchy, st.live.omarchy.current_menu) == "Appearance"
+
+        // Drill deeper into Menu Bar (index 3) via Right arrow when query is empty.
+        st.selected = 3
+        app_omarchy_handle_key(mut st, mut vs, host, KEY_RIGHT, KeyMods {}, 2000)
+        assert st.live.omarchy.current_menu == "appearance.top-bar"
+        assert st.live.omarchy.nav_stack.len() == 2
+        assert omarchy_menu_breadcrumb(st.live.omarchy, st.live.omarchy.current_menu) == "Appearance › Menu Bar"
+
+        // Pop back to Appearance, preserving selection = 3.
+        assert app_omarchy_pop_submenu(mut st, mut vs, host)
+        assert st.live.omarchy.current_menu == "appearance" && st.selected == 3
+
+        // Pop back to Omarchy root, preserving selection = 0.
+        assert app_omarchy_pop_submenu(mut st, mut vs, host)
+        assert st.live.omarchy.current_menu == "root" && st.selected == 0
+        assert !app_omarchy_pop_submenu(mut st, mut vs, host)
+    }
+}
+
+test "destructive Omarchy session items arm two-step confirmation before running" {
+    provide { AppTest, std.sys.Host } {
+        let host = HostHandle { raw: 0 }
+        let st = test_launcher(ViewMode.OmarchyMenu, true)
+        let vs = LauncherViewState.new()
+        st.live.omarchy = OmarchyMenuState.demo()
+        app_omarchy_enter_submenu(mut st, mut vs, host, "system")
+        // Select Shutdown (last row under System).
+        let sd_row = st.live.omarchy.filtered.len() - 1
+        st.selected = sd_row
+        assert st.live.omarchy.items[st.live.omarchy.filtered[sd_row]].id == "system.shutdown"
+        // First Return arms confirmation instead of executing.
+        app_omarchy_handle_key(mut st, mut vs, host, KEY_RETURN, KeyMods {}, 10_000)
+        assert st.overlay.confirm_omarchy == .Some("system.shutdown")
+        assert std.text.contains(st.overlay.toast, "Shutdown")
+
+        // Moving selection cancels the armed confirmation.
+        app_omarchy_handle_key(mut st, mut vs, host, KEY_UP, KeyMods {}, 11_000)
+        assert st.overlay.confirm_omarchy is .None
+
+        // Re-arm and confirm with a second Return within TTL.
+        st.selected = sd_row
+        app_omarchy_handle_key(mut st, mut vs, host, KEY_RETURN, KeyMods {}, 12_000)
+        assert st.overlay.confirm_omarchy == .Some("system.shutdown")
+        app_omarchy_handle_key(mut st, mut vs, host, KEY_RETURN, KeyMods {}, 13_000)
+        assert st.overlay.confirm_omarchy is .None
+        assert st.overlay.toast == "Ran Shutdown"
+    }
+}
+
+test "Root search surfaces Omarchy actions and submenus and opens submenus directly" {
+    provide { AppTest, std.sys.Host } {
+        let host = HostHandle { raw: 0 }
+        let st = test_launcher(ViewMode.Root, false)
+        let vs = LauncherViewState.new()
+        st.platform = Platform.Linux
+        st.catalog.cmds = builtin_commands_for(Platform.Linux)
+        st.live.omarchy = OmarchyMenuState.demo()
+
+        // Searching "nightlight" finds the nested Omarchy action directly in Root.
+        st.query = "nightlight"
+        app_rebuild_rows(mut st, host)
+        let found_nl = for i: u64 in 0..st.rows.len() {
+            if st.rows[i].kind is DisplayRowKind.Omarchy && st.rows[i].uri_key == "omarchy:trigger.toggle.nightlight-on" {
+                break Option<u64>.Some(i)
+            }
+        } else { Option<u64>.None }
+        assert found_nl is .Some
+
+        // Searching "appearance" finds the Omarchy submenu and opens directly into it.
+        st.query = "appearance"
+        app_rebuild_rows(mut st, host)
+        let found_app = for i: u64 in 0..st.rows.len() {
+            if st.rows[i].kind is DisplayRowKind.Omarchy && st.rows[i].uri_key == "omarchy:appearance" {
+                break Option<u64>.Some(i)
+            }
+        } else { Option<u64>.None }
+        if found_app is .Some(ri) {
+            assert st.rows[ri].omarchy_opens
+            app_exec_root_action(mut st, mut vs, host, ri, RowActionKind.Open, 20_000)
+            assert st.mode is ViewMode.OmarchyMenu
+            assert st.live.omarchy.current_menu == "appearance"
+        } else {
+            assert false
+        }
+    }
+}
+
+test "Omarchy Menu command is Linux-only and omitted when Omarchy is not installed" {
+    let mac_cmds = builtin_commands_for(Platform.MacOS)
+    assert !has_cmd_action(mac_cmds, SystemAction.OpenOmarchyMenu)
+    let lin_cmds = builtin_commands_for(Platform.Linux)
+    assert has_cmd_action(lin_cmds, SystemAction.OpenOmarchyMenu)
+    assert res_cmd_omitted(SystemAction.OpenOmarchyMenu, OverrideStore.new(), RootQueryContext { platform: Platform.Linux, has_omarchy: false })
+    assert !res_cmd_omitted(SystemAction.OpenOmarchyMenu, OverrideStore.new(), RootQueryContext { platform: Platform.Linux, has_omarchy: true })
+}
+
+test "deep links and mode parsing support ViewMode.OmarchyMenu safely" {
+    assert ViewMode.parse("omarchy") is .Some(ViewMode.OmarchyMenu)
+    assert ViewMode.parse("omarchy-menu") is .Some(ViewMode.OmarchyMenu)
+    assert ctl_mode_name(ViewMode.OmarchyMenu) == "omarchy"
+    assert deep_link_view_policy(ViewMode.OmarchyMenu) == DeepLinkViewPolicy.Open { accepts_query: true, accepts_tab: false }
+    assert deep_link_action_policy(SystemAction.OpenOmarchyMenu) == DeepLinkPolicy.Open
+    let parsed = deep_link_parse("switchblade://mode/omarchy?q=theme", DeepLinkParseOptions {})
+    assert parsed is .Ok(DeepLink.OpenView { mode: ViewMode.OmarchyMenu, query: "theme", .. })
+}
+
+test "render_omarchy_menu_view draws root rows, nested breadcrumb pill, and confirmation footer" {
+    provide { TextMeasure.Fixed } {
+        let full = ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: PANEL_H }
+        let vs = LauncherViewState.new()
+        let m = OmarchyMenuState.demo()
+        render_omarchy_menu_view(mut vs, GlassConfig {}, m, "", 0.0, 0, 0.0, FrameOptions { mode: ViewMode.OmarchyMenu, platform: Platform.Linux, headless: true }, ActionsMenuState {}, "", false, full)
+        assert vs.buffers.quads.len() > 0 && vs.buffers.runs.len() > 4
+        let txt1 = bytes_into_str(vs.text)
+        assert txt1.contains("Appearance") && txt1.contains("System") && txt1.contains("Omarchy Menu") && txt1.contains("Open")
+
+        let vs2 = LauncherViewState.new()
+        m.current_menu = "appearance.top-bar"
+        m.nav_stack = [OmarchyNavFrame { menu_id: "root" }, OmarchyNavFrame { menu_id: "appearance" }]
+        m.filtered = omarchy_filter_items(m, "")
+        render_omarchy_menu_view(mut vs2, GlassConfig {}, m, "", 0.0, 0, 0.0, FrameOptions { mode: ViewMode.OmarchyMenu, platform: Platform.Linux, headless: true }, ActionsMenuState {}, "Press ↵ again to Shutdown", true, full)
+        assert vs2.buffers.quads.len() > 0 && vs2.buffers.runs.len() > 4
+        let txt2 = bytes_into_str(vs2.text)
+        assert txt2.contains("Appearance › Menu Bar") && txt2.contains("Hide Bar") && txt2.contains("Confirm")
+    }
+}

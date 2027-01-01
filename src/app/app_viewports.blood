@@ -41,6 +41,7 @@ priv fn app_mode_list_info(st: LauncherState) -> Option<ModeListInfo> {
         } else { mode_list(storage_viewport(st.storage.page.visible.len()), st.storage.page.visible.len()) }
         ViewMode.Windows => if win_layout_editor_open(st) { .None } else { mode_list(windows_list_viewport(st.live.windows.filtered.len()), st.live.windows.filtered.len()) }
         ViewMode.MenuItems => mode_list(menu_items_list_viewport(st.live.menu_items.filtered.len()), st.live.menu_items.filtered.len())
+        ViewMode.OmarchyMenu => mode_list(omarchy_list_viewport(st.live.omarchy.filtered.len()), st.live.omarchy.filtered.len())
         ViewMode.CalcHistory => mode_list(calc_history_list_viewport(st.calc_history.filtered.len()), st.calc_history.filtered.len())
         ViewMode.Contacts => if st.live.contacts.status is ContactsStatus.Ready { mode_list(contacts_list_viewport(st.live.contacts.filtered.len()), st.live.contacts.filtered.len()) } else { .None }
         ViewMode.Uninstall => mode_list(uninstall_viewport(st.live.uninstall), st.live.uninstall.row_count())
@@ -118,6 +119,7 @@ priv fn root_row_same(a: DisplayRow, b: DisplayRow) -> bool {
         DisplayRowKind.Transform | DisplayRowKind.Emoji | DisplayRowKind.Dictionary | DisplayRowKind.Timer | DisplayRowKind.BrowserTab | DisplayRowKind.CalendarCreate => a.copy_text == b.copy_text && a.title == b.title
         DisplayRowKind.Script => a.script_id == b.script_id && a.script_takes_arg == b.script_takes_arg
         DisplayRowKind.Extension => a.ext_id == b.ext_id && a.ext_arg_mode() == b.ext_arg_mode()
+        DisplayRowKind.Omarchy => a.omarchy_opens == b.omarchy_opens && a.copy_text == b.copy_text
         DisplayRowKind.PluginInline => a.plugin_uri == b.plugin_uri && a.plugin_item_id == b.plugin_item_id
         DisplayRowKind.Quicklink => a.quicklink_takes_arg == b.quicklink_takes_arg && a.quicklink_key == b.quicklink_key && a.url == b.url
         DisplayRowKind.Bookmark => a.url == b.url && a.title == b.title

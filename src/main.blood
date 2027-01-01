@@ -213,6 +213,7 @@ priv fn app_hit_mode_row(st: LauncherState, px: f32, py: f32) -> Option<u64> {
         ViewMode.Windows => if win_layout_editor_open(st) { .None } else { hit_test_window_row(px, py, st.scroll_y, st.live.windows.filtered.len()) }
         ViewMode.Bluetooth => hit_test_bluetooth_row(st.live.bt, st.query, px, py, st.scroll_y)
         ViewMode.MenuItems => hit_test_menu_item_row(px, py, st.scroll_y, st.live.menu_items.filtered.len())
+        ViewMode.OmarchyMenu => hit_test_omarchy_row(px, py, st.scroll_y, st.live.omarchy.filtered.len())
         ViewMode.CalcHistory => hit_test_calc_history_row(px, py, st.scroll_y, st.calc_history.filtered.len())
         ViewMode.Contacts => hit_test_contact_row(px, py, st.scroll_y, st.live.contacts.filtered.len())
         ViewMode.Uninstall => uninstall_hit(st.live.uninstall, px, py, st.scroll_y)

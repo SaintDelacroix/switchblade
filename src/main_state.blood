@@ -8,6 +8,8 @@ pub struct HostRuntimeState {
     pub user_home: str = ""
     pub xdg_config_home: str = ""
     pub xdg_state_home: str = ""
+    pub omarchy_path: str = ""
+    pub omarchy_lang_file: str = ""
     pub xdg_desktop_dir: str = ""
     pub xdg_download_dir: str = ""
     pub xdg_documents_dir: str = ""
@@ -133,6 +135,8 @@ pub struct OverlayState {
     pub confirm_kill: Option<PendingPortKill> = Option<PendingPortKill>.None
     /// Path of a `needsConfirmation` script command waiting for its second press, sharing `confirm_until_ns`.
     pub confirm_script: Option<str> = Option<str>.None
+    /// Id of a destructive Omarchy menu item waiting for its second press, sharing `confirm_until_ns`.
+    pub confirm_omarchy: Option<str> = Option<str>.None
     /// An inline plugin action waiting for its second press, sharing `confirm_until_ns`.
     pub confirm_plugin: Option<PendingInlinePluginConfirm> = Option<PendingInlinePluginConfirm>.None
     /// Total unpinned clip count armed for Clear Unpinned confirmation, sharing `confirm_until_ns`.
@@ -229,6 +233,7 @@ pub struct LiveWidgetsState {
     pub projects: RecentProjectsState = RecentProjectsState {}
     pub windows: WindowsState = WindowsState {}
     pub menu_items: MenuItemsState = MenuItemsState {}
+    pub omarchy: OmarchyMenuState = OmarchyMenuState {}
     /// Window-management cycle & per-window restore memory (persists across summons).
     pub win_layout: WindowLayoutState = WindowLayoutState {}
     pub np: NowPlayingState = NowPlayingState {}
