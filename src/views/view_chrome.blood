@@ -43,6 +43,16 @@ pub fn hit_test_footer_hint(vs: LauncherViewState, px: f32, py: f32) -> Option<s
     Option<str>.None
 }
 
+/// The `(label, first_key)` of the rendered footer hint under `(px, py)`, or None.
+pub fn hit_test_footer_hit(vs: LauncherViewState, px: f32, py: f32) -> Option<(str, str)> {
+    for h in vs.footer_hits {
+        if hit_test_rect(h.rect, 0.0, px, py) {
+            return .Some((h.label.clone(), h.key.clone()))
+        }
+    }
+    .None
+}
+
 /// One footer hint ending at `right_x`, on the overlay layer, cross-fading out (`vs.hint_alpha`) while
 /// the ⌘K popover grows over the corner. Returns the label's left edge either way.
 priv fn footer_keycap_w(k: str) -> f32 needs { TextMeasure } {
@@ -207,7 +217,8 @@ priv fn view_emit_search_input(
     let has_text = has_pre || query.len() > 0
     let shown_w = if has_pre { vs.query_preedit.preview_w } else { query_w_pt }
     let cx_rel: f32 = if has_pre { vs.query_preedit.caret_x } else if vs.query_caret_x >= 0.0 { vs.query_caret_x } else { query_w_pt }
-    let scroll_x: f32 = ti_scroll_x(shown_w, cx_rel, input_w)
+    let scroll_x: f32 = ti_scroll_x_sticky(vs.query_scroll_x, shown_w, cx_rel, input_w)
+    vs.query_scroll_x = scroll_x
     let has_part_sel = !has_pre && query.len() > 0 && vs.query_sel_x1 > vs.query_sel_x0
     let has_sel = !has_pre && query.len() > 0 && (sopts.sel_all || has_part_sel)
     if has_text {
